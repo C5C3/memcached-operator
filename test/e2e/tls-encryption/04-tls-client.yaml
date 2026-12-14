@@ -1,0 +1,66 @@
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-tls-client
+spec:
+  restartPolicy: Never
+  containers:
+    - name: client
+      image: "python:3.13-alpine"
+      command: ["python3", "-c"]
+      args:
+        - |
+          import socket, ssl, time
+
+          HOST = "test-tls"
+
+          def tls_version():
+              ctx = ssl.create_default_context(cafile="/tls/ca.crt")
+              with socket.create_connection((HOST, 11211), 5) as raw:
+                  with ctx.wrap_socket(raw, server_hostname=HOST) as s:
+                      s.sendall(b"version\r\n")
+                      return s.recv(64)
+
+          # 1. TLS on 11211, verified against ca.crt and the name test-tls.
+          #    Retries while the Service name does not resolve yet.
+          deadline = time.monotonic() + 60
+          while True:
+              try:
+                  reply = tls_version()
+                  break
+              except (socket.gaierror, ConnectionRefusedError, TimeoutError):
+                  if time.monotonic() > deadline:
+                      raise
+                  time.sleep(2)
+          assert reply.startswith(b"VERSION "), reply
+          print("TLS on 11211:", reply.decode().strip())
+
+          # 2. Plaintext on 11211 gets no reply.
+          try:
+              with socket.create_connection((HOST, 11211), 5) as s:
+                  s.sendall(b"version\r\n")
+                  reply = s.recv(64)
+          except ConnectionResetError:
+              reply = b""
+          assert reply == b"", reply
+          print("plaintext on 11211: no reply")
+
+          # 3. Nothing listens on 11212.
+          try:
+              socket.create_connection((HOST, 11212), 5).close()
+          except ConnectionRefusedError:
+              print("11212: connection refused")
+          else:
+              raise AssertionError("port 11212 accepts connections")
+      volumeMounts:
+        - name: ca
+          mountPath: /tls
+          readOnly: true
+  volumes:
+    - name: ca
+      secret:
+        secretName: test-tls-certs
+        items:
+          - key: ca.crt
+            path: ca.crt

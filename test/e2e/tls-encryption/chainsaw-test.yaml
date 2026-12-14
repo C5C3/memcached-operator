@@ -6,8 +6,9 @@ metadata:
 spec:
   description: >
     Verify that enabling TLS encryption creates the correct cert-manager Certificate,
-    TLS volume, volumeMount, container args, and ports in the StatefulSet and Service
-    (REQ-002, REQ-003, REQ-004, REQ-007, REQ-008, REQ-009).
+    TLS volume, volumeMount, and container args in the StatefulSet, that TLS adds no
+    port to the StatefulSet or the Service, and that a client Pod connects over TLS
+    on port 11211 (REQ-002, REQ-003, REQ-004, REQ-007, REQ-008, REQ-009).
   timeouts:
     apply: 30s
     assert: 120s
@@ -37,3 +38,12 @@ spec:
       try:
         - assert:
             file: 03-assert-status.yaml
+    - name: connect-tls-client
+      try:
+        - apply:
+            file: 04-tls-client.yaml
+        - assert:
+            file: 04-assert-tls-client.yaml
+      catch:
+        - podLogs:
+            name: test-tls-client
