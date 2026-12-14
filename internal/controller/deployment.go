@@ -286,9 +286,6 @@ const tlsVolumeName = "tls-certificates"
 // tlsMountPath is the path where TLS certificates are mounted in the container.
 const tlsMountPath = "/etc/memcached/tls"
 
-// tlsPortName is the name used for the TLS container and service port.
-const tlsPortName = "memcached-tls"
-
 // memcachedPortName is the name used for the memcached container and service port.
 const memcachedPortName = "memcached"
 
@@ -300,9 +297,8 @@ const memcachedContainerName = "memcached"
 
 // Well-known port numbers used across Deployment, Service, NetworkPolicy, and ServiceMonitor.
 const (
-	PortMemcached    = 11211
-	PortMemcachedTLS = 11212
-	PortMetrics      = 9150
+	PortMemcached = 11211
+	PortMetrics   = 9150
 )
 
 // buildTLSVolume returns a Volume that projects the TLS certificate Secret,
@@ -459,13 +455,6 @@ func constructStatefulSet(mc *memcachedv1beta1.Memcached, sts *appsv1.StatefulSe
 			ContainerPort: PortMemcached,
 			Protocol:      corev1.ProtocolTCP,
 		},
-	}
-	if tlsSpec != nil && tlsSpec.Enabled {
-		ports = append(ports, corev1.ContainerPort{
-			Name:          tlsPortName,
-			ContainerPort: PortMemcachedTLS,
-			Protocol:      corev1.ProtocolTCP,
-		})
 	}
 
 	memcachedContainer := corev1.Container{

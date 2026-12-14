@@ -5,6 +5,8 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -17,7 +19,7 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 
 	Context("TLS enabled (REQ-001, REQ-003, REQ-004, REQ-006, REQ-007)", func() {
 
-		It("should add TLS volume, mount, args, and port when TLS is enabled", func() {
+		It("should add TLS volume, mount, and args and keep one port when TLS is enabled", func() {
 			mc := validMemcached(uniqueName("tls-dep-on"))
 			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
 				TLS: &memcachedv1beta1.TLSSpec{
@@ -43,13 +45,11 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 				Expect(arg).NotTo(ContainSubstring("ssl_ca_cert"))
 			}
 
-			// TLS port 11212.
-			Expect(container.Ports).To(HaveLen(2))
+			// TLS adds no port: one port, 11211.
+			Expect(container.Ports).To(HaveLen(1))
 			Expect(container.Ports[0].Name).To(Equal("memcached"))
 			Expect(container.Ports[0].ContainerPort).To(Equal(int32(11211)))
-			Expect(container.Ports[1].Name).To(Equal("memcached-tls"))
-			Expect(container.Ports[1].ContainerPort).To(Equal(int32(11212)))
-			Expect(container.Ports[1].Protocol).To(Equal(corev1.ProtocolTCP))
+			Expect(container.Ports[0].Protocol).To(Equal(corev1.ProtocolTCP))
 
 			// TLS volume mount.
 			var tlsMount *corev1.VolumeMount
@@ -173,7 +173,7 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 
 			sts = fetchStatefulSet(mc)
 			Expect(sts.Spec.Template.Spec.Containers[0].Args).To(ContainElement("-Z"))
-			Expect(sts.Spec.Template.Spec.Containers[0].Ports).To(HaveLen(2))
+			Expect(sts.Spec.Template.Spec.Containers[0].Ports).To(HaveLen(1))
 
 			// Verify TLS volume exists.
 			var hasTLSVol bool
@@ -308,8 +308,8 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 			Expect(hasSASLVol).To(BeTrue())
 			Expect(hasTLSVol).To(BeTrue())
 
-			// TLS port present.
-			Expect(container.Ports).To(HaveLen(2))
+			// TLS adds no port.
+			Expect(container.Ports).To(HaveLen(1))
 		})
 	})
 
@@ -355,6 +355,77 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 				}
 			}
 			Expect(tlsVol.Secret.SecretName).To(Equal("tls-secret-v2"))
+		})
+	})
+
+	Context("Upgrade from a release that declared port 11212", func() {
+
+		It("should remove port 11212 from the StatefulSet, the Service, and the NetworkPolicy", func() {
+			mc := validMemcached(uniqueName("tls-upgrade"))
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:              true,
+					CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecretName},
+				},
+				NetworkPolicy: &memcachedv1beta1.NetworkPolicySpec{Enabled: true},
+			}
+			Expect(k8sClient.Create(ctx, mc)).To(Succeed())
+
+			_, err := reconcileOnce(mc)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Give each object the ports an earlier release wrote: 11211
+			// followed by 11212.
+			sts := fetchStatefulSet(mc)
+			stsPatch := client.MergeFrom(sts.DeepCopy())
+			container := &sts.Spec.Template.Spec.Containers[0]
+			container.Ports = []corev1.ContainerPort{
+				container.Ports[0],
+				{Name: testLegacyTLSPortName, ContainerPort: testLegacyTLSPort, Protocol: corev1.ProtocolTCP},
+			}
+			Expect(k8sClient.Patch(ctx, sts, stsPatch)).To(Succeed())
+
+			svc := fetchService(mc)
+			svcPatch := client.MergeFrom(svc.DeepCopy())
+			svc.Spec.Ports = []corev1.ServicePort{
+				svc.Spec.Ports[0],
+				{
+					Name:       testLegacyTLSPortName,
+					Port:       testLegacyTLSPort,
+					TargetPort: intstr.FromString(testLegacyTLSPortName),
+					Protocol:   corev1.ProtocolTCP,
+				},
+			}
+			Expect(k8sClient.Patch(ctx, svc, svcPatch)).To(Succeed())
+
+			np := fetchNetworkPolicy(mc)
+			npPatch := client.MergeFrom(np.DeepCopy())
+			tcp := corev1.ProtocolTCP
+			legacyPort := intstr.FromInt32(testLegacyTLSPort)
+			np.Spec.Ingress[0].Ports = []networkingv1.NetworkPolicyPort{
+				np.Spec.Ingress[0].Ports[0],
+				{Protocol: &tcp, Port: &legacyPort},
+			}
+			Expect(k8sClient.Patch(ctx, np, npPatch)).To(Succeed())
+
+			Expect(fetchStatefulSet(mc).Spec.Template.Spec.Containers[0].Ports).To(HaveLen(2))
+			Expect(fetchService(mc).Spec.Ports).To(HaveLen(2))
+			Expect(fetchNetworkPolicy(mc).Spec.Ingress[0].Ports).To(HaveLen(2))
+
+			_, err = reconcileOnce(mc)
+			Expect(err).NotTo(HaveOccurred())
+
+			stsPorts := fetchStatefulSet(mc).Spec.Template.Spec.Containers[0].Ports
+			Expect(stsPorts).To(HaveLen(1))
+			Expect(stsPorts[0].ContainerPort).To(Equal(int32(11211)))
+
+			svcPorts := fetchService(mc).Spec.Ports
+			Expect(svcPorts).To(HaveLen(1))
+			Expect(svcPorts[0].Port).To(Equal(int32(11211)))
+
+			npPorts := fetchNetworkPolicy(mc).Spec.Ingress[0].Ports
+			Expect(npPorts).To(HaveLen(1))
+			Expect(npPorts[0].Port.IntValue()).To(Equal(11211))
 		})
 	})
 })

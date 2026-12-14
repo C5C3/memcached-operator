@@ -7,7 +7,7 @@ spec:
   description: >
     Verify NetworkPolicy lifecycle: creation with correct podSelector and port 11211
     (REQ-E2E-NP-001), allowedSources propagation (REQ-E2E-NP-002),
-    port adaptation with TLS and monitoring (REQ-E2E-NP-003, REQ-E2E-NP-005),
+    ports with TLS and monitoring enabled (REQ-E2E-NP-003, REQ-E2E-NP-005),
     and deletion on disable (REQ-E2E-NP-004).
   timeouts:
     apply: 30s

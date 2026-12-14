@@ -20,6 +20,7 @@ const (
 	testLabelValueEnvProduction   = "production"
 	testLabelValuePrometheus      = "default"
 	testLabelValueRelease         = "prometheus"
+	testLegacyTLSPortName         = "memcached-tls"
 	testMetricLabelName           = "name"
 	testMetricLabelNamespace      = "namespace"
 	testMetricLabelResourceKind   = "resource_kind"
@@ -43,3 +44,7 @@ const (
 	testVerbPatch                 = "patch"
 	testVerbWatch                 = "watch"
 )
+
+// testLegacyTLSPort is the port number that releases up to v0.8.0 declared
+// for TLS, next to testLegacyTLSPortName. Memcached never listened on it.
+const testLegacyTLSPort int32 = 11212

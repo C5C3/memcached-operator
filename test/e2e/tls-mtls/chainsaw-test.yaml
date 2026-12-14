@@ -33,7 +33,7 @@ spec:
       try:
         - assert:
             file: 02-assert-deployment.yaml
-    - name: assert-service-tls-port
+    - name: assert-service-port
       try:
         - assert:
             file: 02-assert-service.yaml

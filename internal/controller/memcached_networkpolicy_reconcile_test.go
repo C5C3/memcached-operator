@@ -100,7 +100,7 @@ var _ = Describe("NetworkPolicy Reconciliation", func() {
 	})
 
 	Context("NetworkPolicy with TLS enabled", func() {
-		It("should include TLS port 11212", func() {
+		It("should include only port 11211", func() {
 			mc := validMemcached(uniqueName("np-tls"))
 			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
 				TLS: &memcachedv1beta1.TLSSpec{
@@ -118,14 +118,13 @@ var _ = Describe("NetworkPolicy Reconciliation", func() {
 			Expect(np.Spec.Ingress).To(HaveLen(1))
 
 			ports := np.Spec.Ingress[0].Ports
-			Expect(ports).To(HaveLen(2))
+			Expect(ports).To(HaveLen(1))
 			Expect(ports[0].Port.IntValue()).To(Equal(11211))
-			Expect(ports[1].Port.IntValue()).To(Equal(11212))
 		})
 	})
 
 	Context("NetworkPolicy with monitoring and TLS enabled", func() {
-		It("should include all three ports", func() {
+		It("should include ports 11211 and 9150", func() {
 			mc := validMemcached(uniqueName("np-all-ports"))
 			mc.Spec.Monitoring = &memcachedv1beta1.MonitoringSpec{Enabled: true}
 			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
@@ -144,10 +143,9 @@ var _ = Describe("NetworkPolicy Reconciliation", func() {
 			Expect(np.Spec.Ingress).To(HaveLen(1))
 
 			ports := np.Spec.Ingress[0].Ports
-			Expect(ports).To(HaveLen(3))
+			Expect(ports).To(HaveLen(2))
 			Expect(ports[0].Port.IntValue()).To(Equal(11211))
-			Expect(ports[1].Port.IntValue()).To(Equal(11212))
-			Expect(ports[2].Port.IntValue()).To(Equal(9150))
+			Expect(ports[1].Port.IntValue()).To(Equal(9150))
 		})
 	})
 

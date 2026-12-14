@@ -14,9 +14,9 @@ import (
 
 var _ = Describe("TLS Service Reconciliation", func() {
 
-	Context("TLS port on Service (REQ-005, REQ-007)", func() {
+	Context("Service ports with TLS (REQ-005, REQ-007)", func() {
 
-		It("should add TLS port to Service when TLS is enabled", func() {
+		It("should keep the single memcached port when TLS is enabled", func() {
 			mc := validMemcached(uniqueName("tls-svc-on"))
 			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
 				TLS: &memcachedv1beta1.TLSSpec{
@@ -31,18 +31,10 @@ var _ = Describe("TLS Service Reconciliation", func() {
 			Expect(result).To(Equal(ctrl.Result{}))
 
 			svc := fetchService(mc)
-			Expect(svc.Spec.Ports).To(HaveLen(2))
-
-			// Standard port.
+			Expect(svc.Spec.Ports).To(HaveLen(1))
 			Expect(svc.Spec.Ports[0].Name).To(Equal("memcached"))
 			Expect(svc.Spec.Ports[0].Port).To(Equal(int32(11211)))
 			Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromString("memcached")))
-
-			// TLS port.
-			Expect(svc.Spec.Ports[1].Name).To(Equal("memcached-tls"))
-			Expect(svc.Spec.Ports[1].Port).To(Equal(int32(11212)))
-			Expect(svc.Spec.Ports[1].TargetPort).To(Equal(intstr.FromString("memcached-tls")))
-			Expect(svc.Spec.Ports[1].Protocol).To(Equal(corev1.ProtocolTCP))
 		})
 
 		It("should not have TLS port when TLS is not configured", func() {
@@ -60,7 +52,7 @@ var _ = Describe("TLS Service Reconciliation", func() {
 
 	Context("TLS Service enable/disable toggle (REQ-005, REQ-007)", func() {
 
-		It("should add TLS port when enabling and remove when disabling", func() {
+		It("should not rewrite the Service when TLS is enabled or disabled", func() {
 			mc := validMemcached(uniqueName("tls-svc-toggle"))
 			Expect(k8sClient.Create(ctx, mc)).To(Succeed())
 
@@ -70,6 +62,7 @@ var _ = Describe("TLS Service Reconciliation", func() {
 
 			svc := fetchService(mc)
 			Expect(svc.Spec.Ports).To(HaveLen(1))
+			rv := svc.ResourceVersion
 
 			// Enable TLS.
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mc), mc)).To(Succeed())
@@ -85,9 +78,8 @@ var _ = Describe("TLS Service Reconciliation", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			svc = fetchService(mc)
-			Expect(svc.Spec.Ports).To(HaveLen(2))
-			Expect(svc.Spec.Ports[1].Name).To(Equal("memcached-tls"))
-			Expect(svc.Spec.Ports[1].Port).To(Equal(int32(11212)))
+			Expect(svc.Spec.Ports).To(HaveLen(1))
+			Expect(svc.ResourceVersion).To(Equal(rv))
 
 			// Disable TLS.
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mc), mc)).To(Succeed())
@@ -100,6 +92,7 @@ var _ = Describe("TLS Service Reconciliation", func() {
 			svc = fetchService(mc)
 			Expect(svc.Spec.Ports).To(HaveLen(1))
 			Expect(svc.Spec.Ports[0].Name).To(Equal("memcached"))
+			Expect(svc.ResourceVersion).To(Equal(rv))
 		})
 	})
 
@@ -132,7 +125,7 @@ var _ = Describe("TLS Service Reconciliation", func() {
 
 	Context("TLS Service with monitoring (REQ-005, REQ-007)", func() {
 
-		It("should have all three ports when TLS and monitoring are both enabled", func() {
+		It("should have the memcached and metrics ports when TLS and monitoring are both enabled", func() {
 			mc := validMemcached(uniqueName("tls-svc-mon"))
 			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
 				TLS: &memcachedv1beta1.TLSSpec{
@@ -149,13 +142,11 @@ var _ = Describe("TLS Service Reconciliation", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			svc := fetchService(mc)
-			Expect(svc.Spec.Ports).To(HaveLen(3))
+			Expect(svc.Spec.Ports).To(HaveLen(2))
 			Expect(svc.Spec.Ports[0].Name).To(Equal("memcached"))
 			Expect(svc.Spec.Ports[0].Port).To(Equal(int32(11211)))
-			Expect(svc.Spec.Ports[1].Name).To(Equal("memcached-tls"))
-			Expect(svc.Spec.Ports[1].Port).To(Equal(int32(11212)))
-			Expect(svc.Spec.Ports[2].Name).To(Equal("metrics"))
-			Expect(svc.Spec.Ports[2].Port).To(Equal(int32(9150)))
+			Expect(svc.Spec.Ports[1].Name).To(Equal("metrics"))
+			Expect(svc.Spec.Ports[1].Port).To(Equal(int32(9150)))
 		})
 	})
 })

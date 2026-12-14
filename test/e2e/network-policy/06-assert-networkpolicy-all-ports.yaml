@@ -20,8 +20,6 @@ spec:
         - protocol: TCP
           port: 11211
         - protocol: TCP
-          port: 11212
-        - protocol: TCP
           port: 9150
       from:
         - podSelector:

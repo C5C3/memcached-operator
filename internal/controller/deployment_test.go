@@ -2669,19 +2669,16 @@ func TestConstructStatefulSet_TLSWithSASL(t *testing.T) {
 		t.Errorf("volume[1] name = %q, want %q", volumes[1].Name, tlsVolumeName)
 	}
 
-	// Two ports: 11211 and 11212.
-	if len(container.Ports) != 2 {
-		t.Fatalf("expected 2 ports, got %d", len(container.Ports))
+	// TLS adds no port: only 11211.
+	if len(container.Ports) != 1 {
+		t.Fatalf("expected 1 port, got %d", len(container.Ports))
 	}
 	if container.Ports[0].ContainerPort != 11211 {
 		t.Errorf("port[0] = %d, want 11211", container.Ports[0].ContainerPort)
 	}
-	if container.Ports[1].ContainerPort != 11212 {
-		t.Errorf("port[1] = %d, want 11212", container.Ports[1].ContainerPort)
-	}
 }
 
-func TestConstructStatefulSet_TLSPort(t *testing.T) {
+func TestConstructStatefulSet_TLSAddsNoPort(t *testing.T) {
 	mc := &memcachedv1beta1.Memcached{
 		ObjectMeta: metav1.ObjectMeta{Name: "tls-port", Namespace: testDefaultNamespace},
 		Spec: memcachedv1beta1.MemcachedSpec{
@@ -2701,8 +2698,8 @@ func TestConstructStatefulSet_TLSPort(t *testing.T) {
 
 	container := sts.Spec.Template.Spec.Containers[0]
 
-	if len(container.Ports) != 2 {
-		t.Fatalf("expected 2 ports, got %d", len(container.Ports))
+	if len(container.Ports) != 1 {
+		t.Fatalf("expected 1 port, got %d", len(container.Ports))
 	}
 
 	// Port 11211 named "memcached".
@@ -2714,17 +2711,6 @@ func TestConstructStatefulSet_TLSPort(t *testing.T) {
 	}
 	if container.Ports[0].Protocol != corev1.ProtocolTCP {
 		t.Errorf("port[0] protocol = %q, want TCP", container.Ports[0].Protocol)
-	}
-
-	// Port 11212 named "memcached-tls".
-	if container.Ports[1].Name != tlsPortName {
-		t.Errorf("port[1] name = %q, want %q", container.Ports[1].Name, tlsPortName)
-	}
-	if container.Ports[1].ContainerPort != 11212 {
-		t.Errorf("port[1] = %d, want 11212", container.Ports[1].ContainerPort)
-	}
-	if container.Ports[1].Protocol != corev1.ProtocolTCP {
-		t.Errorf("port[1] protocol = %q, want TCP", container.Ports[1].Protocol)
 	}
 }
 
@@ -2772,9 +2758,9 @@ func TestConstructStatefulSet_TLSWithMonitoringAndSecurityContexts(t *testing.T)
 		t.Errorf("memcached volumeMount name = %q, want %q", mcContainer.VolumeMounts[0].Name, tlsVolumeName)
 	}
 
-	// TLS: 2 ports on memcached container.
-	if len(mcContainer.Ports) != 2 {
-		t.Fatalf("expected 2 ports on memcached, got %d", len(mcContainer.Ports))
+	// TLS adds no port: 1 port on memcached container.
+	if len(mcContainer.Ports) != 1 {
+		t.Fatalf("expected 1 port on memcached, got %d", len(mcContainer.Ports))
 	}
 
 	// Pod has TLS volume.
@@ -2998,14 +2984,11 @@ func TestConstructStatefulSet_KitchenSink_Ports(t *testing.T) {
 	mc := sts.Spec.Template.Spec.Containers[0]
 	exp := sts.Spec.Template.Spec.Containers[1]
 
-	if len(mc.Ports) != 2 {
-		t.Fatalf("expected 2 memcached ports, got %d", len(mc.Ports))
+	if len(mc.Ports) != 1 {
+		t.Fatalf("expected 1 memcached port, got %d", len(mc.Ports))
 	}
 	if mc.Ports[0].Name != testPortName || mc.Ports[0].ContainerPort != 11211 {
 		t.Errorf("port[0] = %+v, want name=%s containerPort=11211", mc.Ports[0], testPortName)
-	}
-	if mc.Ports[1].Name != tlsPortName || mc.Ports[1].ContainerPort != 11212 {
-		t.Errorf("port[1] = %+v, want name=%s containerPort=11212", mc.Ports[1], tlsPortName)
 	}
 
 	if len(exp.Ports) != 1 {
