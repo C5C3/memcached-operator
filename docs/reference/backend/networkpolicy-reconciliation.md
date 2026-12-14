@@ -66,11 +66,10 @@ use identical logic.
 
 The builder dynamically computes ingress ports based on the CR state:
 
-| Port  | Protocol | Condition                             | Purpose                      |
-|-------|----------|---------------------------------------|------------------------------|
-| 11211 | TCP      | Always                                | Memcached client connections |
-| 11212 | TCP      | `spec.security.tls.enabled` is `true` | Memcached TLS connections    |
-| 9150  | TCP      | `spec.monitoring.enabled` is `true`   | Prometheus metrics exporter  |
+| Port  | Protocol | Condition                           | Purpose                      |
+|-------|----------|-------------------------------------|------------------------------|
+| 11211 | TCP      | Always                              | Memcached client connections |
+| 9150  | TCP      | `spec.monitoring.enabled` is `true` | Prometheus metrics exporter  |
 
 All ports are included in a single `IngressRule`, ensuring the `from` peers
 apply uniformly to all allowed ports.
@@ -297,8 +296,7 @@ spec:
       enabled: true
 ```
 
-Produces a NetworkPolicy with ingress ports 11211 (memcached) and 11212
-(memcached-tls).
+Produces a NetworkPolicy with ingress port 11211 (memcached); TLS adds no port.
 
 ### Full Security Configuration
 
@@ -328,7 +326,7 @@ spec:
               app: my-webapp
 ```
 
-Produces a NetworkPolicy with all three ingress ports (11211, 11212, 9150) and
+Produces a NetworkPolicy with both ingress ports (11211, 9150) and
 traffic restricted to pods labeled `app: my-webapp` in namespaces labeled
 `env: production`.
 
@@ -355,8 +353,7 @@ immediately.
 | Enable NetworkPolicy (`enabled: true`)     | NetworkPolicy created with port 11211 on next reconcile                                   |
 | Enable monitoring                          | Port 9150 added to NetworkPolicy ingress on next reconcile                                |
 | Disable monitoring                         | Port 9150 removed from NetworkPolicy ingress on next reconcile                            |
-| Enable TLS                                 | Port 11212 added to NetworkPolicy ingress on next reconcile                               |
-| Disable TLS                                | Port 11212 removed from NetworkPolicy ingress on next reconcile                           |
+| Enable or disable TLS                      | NetworkPolicy unchanged                                                                   |
 | Set `allowedSources`                       | Ingress `from` peers updated on next reconcile                                            |
 | Clear `allowedSources`                     | Ingress `from` peers removed (all sources allowed)                                        |
 | Disable NetworkPolicy (`enabled: false`)   | NetworkPolicy reconciliation skipped; existing NetworkPolicy persists until CR is deleted |
@@ -380,7 +377,6 @@ func constructNetworkPolicy(mc *Memcached, np *NetworkPolicy)
   `labelsForMemcached`
 - Sets `spec.policyTypes` to `[Ingress]`
 - Always includes port 11211/TCP (memcached)
-- Adds port 11212/TCP when TLS is enabled
 - Adds port 9150/TCP when monitoring is enabled
 - Sets ingress `from` peers from `allowedSources` when non-empty
 - Omits ingress `from` field when `allowedSources` is empty (allowing all

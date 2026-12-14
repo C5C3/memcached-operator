@@ -284,6 +284,42 @@ A Kustomize deployment gets the console output at debug level back by adding
 A Helm deployment can restore debug verbosity with `logLevel: debug`. The
 chart has no value for the console format, so the lines stay JSON.
 
+## Upgrading to TLS on a single port
+
+Releases after v0.8.0 no longer declare port 11212 (`memcached-tls`) for an
+instance with TLS enabled. Earlier releases declared it on the container, the
+headless Service, and the NetworkPolicy, but Memcached never listened on it.
+Memcached has always served TLS on port 11211 (see
+[TLS Encryption](../reference/backend/tls-encryption.md)). Two behaviors change.
+
+### TLS-enabled instances restart once
+
+The new operator removes port 11212 from the container of every Memcached with
+`spec.security.tls.enabled: true`. This changes the pod template, so the
+StatefulSet replaces the pods one at a time (see
+[Rolling updates replace one pod at a time](#rolling-updates-replace-one-pod-at-a-time)),
+and each replaced pod starts with an empty cache. Instances without TLS are not
+restarted.
+
+### The Service and the NetworkPolicy drop port 11212
+
+Port 11212 disappears from the headless Service and from the ingress rule of
+the NetworkPolicy. A client configured for 11212 never connected. It must
+connect to port 11211 with TLS. If you added a listener on 11212 through
+`spec.memcached.extraArgs`, the NetworkPolicy no longer admits traffic to it.
+
+### CRD and RBAC are unchanged
+
+The CRD schema stays the same. The ClusterRole, the namespace-scoped Role, and
+the Helm chart's RBAC keep the same rules.
+
+### Rolling back restarts the TLS-enabled instances again
+
+After a rollback to the previous release, the operator declares port 11212 on
+the container, the Service, and the NetworkPolicy again. The pod template
+changes once more, so the same TLS-enabled instances restart a second time,
+one pod at a time, and each replaced pod starts with an empty cache.
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may

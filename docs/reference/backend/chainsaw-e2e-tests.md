@@ -214,15 +214,17 @@ test/e2e/
 │   ├── 00-assert-certificate-ready.yaml  # Certificate Ready=True assertion
 │   ├── 01-memcached.yaml           # CR with security.tls.enabled: true
 │   ├── 02-assert-deployment.yaml   # TLS volume, mount, args, port assertions
-│   ├── 02-assert-service.yaml      # Service TLS port assertion
-│   └── 03-assert-status.yaml       # Status condition assertions
+│   ├── 02-assert-service.yaml      # Service port assertion
+│   ├── 03-assert-status.yaml       # Status condition assertions
+│   ├── 04-tls-client.yaml          # Client Pod that connects over TLS
+│   └── 04-assert-tls-client.yaml   # Pod phase Succeeded
 ├── tls-mtls/
 │   ├── chainsaw-test.yaml          # Test definition
 │   ├── 00-cert-manager.yaml        # Self-signed Issuer + Certificate (with CA)
 │   ├── 00-assert-certificate-ready.yaml  # Certificate Ready=True assertion
 │   ├── 01-memcached.yaml           # CR with tls.enabled + enableClientCert
 │   ├── 02-assert-deployment.yaml   # mTLS volume (ca.crt), args (ssl_ca_cert)
-│   ├── 02-assert-service.yaml      # Service TLS port assertion
+│   ├── 02-assert-service.yaml      # Service port assertion
 │   └── 03-assert-status.yaml       # Status condition assertions
 ├── network-policy/
 │   ├── chainsaw-test.yaml          # Test definition
@@ -234,7 +236,7 @@ test/e2e/
 │   ├── 04-cert-manager.yaml        # Self-signed Issuer + Certificate
 │   ├── 04-assert-certificate-ready.yaml # Certificate Ready=True assertion
 │   ├── 05-patch-enable-tls-monitoring.yaml # Enable TLS and monitoring
-│   ├── 06-assert-networkpolicy-all-ports.yaml # Ports 11211, 11212, 9150
+│   ├── 06-assert-networkpolicy-all-ports.yaml # Ports 11211, 9150
 │   ├── 07-patch-disable-networkpolicy.yaml # Disable networkPolicy
 │   └── 08-error-networkpolicy-gone.yaml # NetworkPolicy deleted assertion
 ├── service-annotations/
@@ -481,20 +483,45 @@ Secret.
 
 Verifies that enabling TLS encryption creates a cert-manager Certificate, adds
 the TLS volume, volumeMount, `-Z` and `ssl_chain_cert`/`ssl_key` container args,
-and configures port 11212 on the StatefulSet and Service.
+and adds no port: the StatefulSet and the Service keep only port 11211. A
+client Pod then connects to the instance over TLS.
 
-| Step                          | Operation                            | Assertion                                                                                                                                                                                  |
-|-------------------------------|--------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| create-cert-manager-resources | `apply` 00-cert-manager.yaml         | Self-signed Issuer + Certificate (secretName: `test-tls-certs`)                                                                                                                            |
-| assert-certificate-ready      | `assert` 00-assert-certificate-ready | Certificate status Ready=True                                                                                                                                                              |
-| create-memcached-cr           | `apply` 01-memcached.yaml            | CR with `security.tls.enabled: true`, `certificateSecretRef.name: test-tls-certs`                                                                                                          |
-| assert-deployment-tls         | `assert` 02-assert-deployment        | Volume `tls-certificates` with items `tls.crt`, `tls.key`; mount at `/etc/memcached/tls` (readOnly); args include `-Z -o ssl_chain_cert=... -o ssl_key=...`; port `memcached-tls` on 11212 |
-| assert-service-tls-port       | `assert` 02-assert-service           | Service ports include `memcached-tls` on port 11212 targeting `memcached-tls`                                                                                                              |
-| assert-status-available       | `assert` 03-assert-status            | readyReplicas: 1, Available=True                                                                                                                                                           |
+| Step                          | Operation                                                 | Assertion                                                                                                                                                                                   |
+|-------------------------------|-----------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| create-cert-manager-resources | `apply` 00-cert-manager.yaml                              | Self-signed Issuer + Certificate (secretName: `test-tls-certs`)                                                                                                                             |
+| assert-certificate-ready      | `assert` 00-assert-certificate-ready                      | Certificate status Ready=True                                                                                                                                                               |
+| create-memcached-cr           | `apply` 01-memcached.yaml                                 | CR with `security.tls.enabled: true`, `certificateSecretRef.name: test-tls-certs`                                                                                                           |
+| assert-deployment-tls         | `assert` 02-assert-deployment                             | Volume `tls-certificates` with items `tls.crt`, `tls.key`; mount at `/etc/memcached/tls` (readOnly); args include `-Z -o ssl_chain_cert=... -o ssl_key=...`; one port, `memcached` on 11211 |
+| assert-service-port           | `assert` 02-assert-service                                | Service ports are `memcached` on 11211 alone, targeting `memcached`                                                                                                                         |
+| assert-status-available       | `assert` 03-assert-status                                 | readyReplicas: 1, Available=True                                                                                                                                                            |
+| connect-tls-client            | `apply` 04-tls-client.yaml, `assert` 04-assert-tls-client | Pod `test-tls-client` reaches phase `Succeeded`                                                                                                                                             |
 
 The Certificate must reach `Ready=True` before applying the Memcached CR to
 ensure the TLS Secret exists (avoiding a race condition where the operator
 cannot mount the Secret volume).
+
+The `connect-tls-client` step starts the Pod `test-tls-client`, which runs
+`python:3.13-alpine` with a `python3 -c` script that uses only the Python
+standard library (`socket`, `ssl`, and `time`). The Pod mounts `ca.crt` from
+the Secret `test-tls-certs` at `/tls` and connects through the cluster DNS to
+the headless Service `test-tls`, the one DNS name in the test certificate. The
+script runs three checks in this order: (1) a TLS handshake on port 11211,
+verified against `ca.crt` and the name `test-tls`, after which `version` gets a
+reply that starts with `VERSION`; (2) a plaintext `version` on port 11211 gets
+no reply (an empty read or a reset connection); (3) a connection to port 11212
+is refused. The Pod logs one line per check (`TLS on 11211: VERSION ...`,
+`plaintext on 11211: no reply`, `11212: connection refused`) and reaches phase
+`Succeeded`.
+
+The first check waits 2 seconds between attempts and gives up after 60
+seconds. It retries only while the name does not resolve yet, the connection
+is refused, or a step of the check times out after 5 seconds: the connection,
+the TLS handshake, or the `version` read. A certificate error or any other TLS
+error is not retried. A failed check ends the Pod in phase `Failed`, the assert
+runs into the test's `assert` timeout of 120s, and the step's `catch` prints the
+Pod's log with `podLogs`. The node pulls `python:3.13-alpine` from Docker Hub,
+as it pulls `memcached:1.6`, so the test needs no client tool on the machine
+that runs Chainsaw.
 
 **CRD fields tested**:
 - `spec.security.tls.enabled` — Enables TLS encryption
@@ -502,7 +529,7 @@ cannot mount the Secret volume).
 
 **cert-manager resources**:
 - Self-signed `Issuer` (`test-tls-selfsigned`)
-- `Certificate` (`test-tls-cert`) generating Secret `test-tls-certs` with `tls.crt` and `tls.key`
+- `Certificate` (`test-tls-cert`) generating Secret `test-tls-certs` with `ca.crt`, `tls.crt`, and `tls.key`
 
 ### 11. Mutual TLS / mTLS (MO-0032 REQ-004, REQ-005, REQ-008, REQ-009)
 
@@ -512,14 +539,14 @@ Verifies that enabling TLS with `enableClientCert: true` adds the `ca.crt` key
 projection to the TLS volume and the `ssl_ca_cert` arg to the container, in
 addition to the standard TLS configuration.
 
-| Step                          | Operation                            | Assertion                                                                                                                                           |
-|-------------------------------|--------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
-| create-cert-manager-resources | `apply` 00-cert-manager.yaml         | Self-signed Issuer + Certificate (secretName: `test-mtls-certs`)                                                                                    |
-| assert-certificate-ready      | `assert` 00-assert-certificate-ready | Certificate status Ready=True                                                                                                                       |
-| create-memcached-cr           | `apply` 01-memcached.yaml            | CR with `tls.enabled: true`, `enableClientCert: true`, `certificateSecretRef.name: test-mtls-certs`                                                 |
-| assert-deployment-mtls        | `assert` 02-assert-deployment        | Volume items include `ca.crt` alongside `tls.crt`/`tls.key`; args include `-o ssl_ca_cert=/etc/memcached/tls/ca.crt`; port `memcached-tls` on 11212 |
-| assert-service-tls-port       | `assert` 02-assert-service           | Service ports include `memcached-tls` on port 11212                                                                                                 |
-| assert-status-available       | `assert` 03-assert-status            | readyReplicas: 1, Available=True                                                                                                                    |
+| Step                          | Operation                            | Assertion                                                                                                                                            |
+|-------------------------------|--------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
+| create-cert-manager-resources | `apply` 00-cert-manager.yaml         | Self-signed Issuer + Certificate (secretName: `test-mtls-certs`)                                                                                     |
+| assert-certificate-ready      | `assert` 00-assert-certificate-ready | Certificate status Ready=True                                                                                                                        |
+| create-memcached-cr           | `apply` 01-memcached.yaml            | CR with `tls.enabled: true`, `enableClientCert: true`, `certificateSecretRef.name: test-mtls-certs`                                                  |
+| assert-deployment-mtls        | `assert` 02-assert-deployment        | Volume items include `ca.crt` alongside `tls.crt`/`tls.key`; args include `-o ssl_ca_cert=/etc/memcached/tls/ca.crt`; one port, `memcached` on 11211 |
+| assert-service-port           | `assert` 02-assert-service           | Service ports are `memcached` on 11211 alone                                                                                                         |
+| assert-status-available       | `assert` 03-assert-status            | readyReplicas: 1, Available=True                                                                                                                     |
 
 The mTLS test extends TLS by verifying that `enableClientCert: true` causes the
 operator to project the `ca.crt` key from the Secret and add the
@@ -532,17 +559,17 @@ verification.
 - `spec.security.tls.certificateSecretRef.name` — References the cert-manager Secret
 
 **Difference from TLS test**: The TLS volume includes three items (`tls.crt`,
-`tls.key`, `ca.crt`) instead of two, and the container args include an
-additional `-o ssl_ca_cert=/etc/memcached/tls/ca.crt`.
+`tls.key`, `ca.crt`) instead of two, the container args include an additional
+`-o ssl_ca_cert=/etc/memcached/tls/ca.crt`, and the mTLS test has no client
+connection step.
 
 ### 12. NetworkPolicy Lifecycle (MO-0033 REQ-E2E-NP-001 through NP-005)
 
 **Directory**: `test/e2e/network-policy/`
 
 Verifies the full NetworkPolicy lifecycle: creation with correct podSelector and
-ingress port 11211, allowedSources propagation, port adaptation when TLS and
-monitoring are enabled (11211, 11212, 9150), and deletion when networkPolicy is
-disabled.
+ingress port 11211, allowedSources propagation, the ingress ports with TLS and
+monitoring enabled (11211, 9150), and deletion when networkPolicy is disabled.
 
 | Step                                 | Operation                                             | Assertion                                                                                       |
 |--------------------------------------|-------------------------------------------------------|-------------------------------------------------------------------------------------------------|
@@ -554,17 +581,17 @@ disabled.
 | create-cert-manager-resources        | `apply` 04-cert-manager.yaml                          | Self-signed Issuer + Certificate (secretName: `test-netpol-certs`)                              |
 | assert-certificate-ready             | `assert` 04-assert-certificate-ready.yaml             | Certificate status Ready=True                                                                   |
 | patch-enable-tls-monitoring          | `patch` 05-patch-enable-tls-monitoring.yaml           | Enable TLS (`certificateSecretRef.name: test-netpol-certs`) and monitoring                      |
-| assert-networkpolicy-all-ports       | `assert` 06-assert-networkpolicy-all-ports.yaml       | NetworkPolicy ingress ports: 11211/TCP, 11212/TCP, 9150/TCP; `from` peer preserved              |
+| assert-networkpolicy-all-ports       | `assert` 06-assert-networkpolicy-all-ports.yaml       | NetworkPolicy ingress ports: 11211/TCP, 9150/TCP; `from` peer preserved                         |
 | disable-networkpolicy                | `patch` 07-patch-disable-networkpolicy.yaml           | Patch `security.networkPolicy.enabled: false`                                                   |
 | assert-networkpolicy-deleted         | `error` 08-error-networkpolicy-gone.yaml              | NetworkPolicy resource no longer exists                                                         |
 
 **Prerequisite**: cert-manager must be installed in the cluster (required for the
-TLS port adaptation step).
+step that enables TLS).
 
 **CRD fields tested**:
 - `spec.security.networkPolicy.enabled` — Enables/disables the NetworkPolicy
 - `spec.security.networkPolicy.allowedSources` — Configures ingress `from` peers
-- `spec.security.tls.enabled` — Adds port 11212 to the NetworkPolicy
+- `spec.security.tls.enabled` — Adds no port to the NetworkPolicy
 - `spec.monitoring.enabled` — Adds port 9150 to the NetworkPolicy
 
 ### 13. Service Annotations (MO-0033 REQ-E2E-SA-001, REQ-E2E-SA-002)
@@ -970,13 +997,16 @@ This is implemented as separate Chainsaw steps with `apply` followed by
 
 ### Spec-Level Assertions (Security Tests)
 
-Security tests assert exclusively on Kubernetes resource specs — they do not
-verify runtime protocol behavior. This means:
+The SASL and mTLS tests assert only on Kubernetes resource specs and do not
+verify runtime protocol behavior. The TLS test asserts on the same specs and
+also connects to memcached from a client Pod (scenario 10). This means:
 
-- No test step connects to memcached via TLS or SASL
-- All assertions target StatefulSet spec (volumes, mounts, args, ports), Service
-  spec (ports), or CR status (conditions)
-- Tests pass in a kind cluster without any memcached client tools
+- No step of the SASL and mTLS tests connects to memcached
+- Apart from the TLS test's client Pod, all assertions target StatefulSet spec
+  (volumes, mounts, args, ports), Service spec (ports), or CR status
+  (conditions)
+- Tests pass in a kind cluster without any memcached client tools on the host,
+  because the TLS test's client runs in a Pod inside the cluster
 - Tests complete deterministically within the 120s assert timeout
 
 ---
@@ -998,17 +1028,17 @@ verify runtime protocol behavior. This means:
 
 ### Security E2E Tests (MO-0032)
 
-| REQ-ID      | Requirement                                                    | Test Scenario       | Key Assertions                                                                                               |
-|-------------|----------------------------------------------------------------|---------------------|--------------------------------------------------------------------------------------------------------------|
-| MO-0032-001 | SASL Secret and CR configuration propagation                   | sasl-authentication | Secret with `password-file` key, CR with `sasl.enabled: true` and `credentialsSecretRef`                     |
-| MO-0032-002 | SASL StatefulSet volume, mount, and args                       | sasl-authentication | Volume `sasl-credentials`, mount at `/etc/memcached/sasl`, args `-Y /etc/memcached/sasl/password-file`       |
-| MO-0032-003 | TLS cert-manager Certificate creation                          | tls-encryption      | Self-signed Issuer, Certificate with `Ready=True`, Secret with `tls.crt`/`tls.key`                           |
-| MO-0032-004 | TLS StatefulSet volume, mount, args, and port                  | tls-encryption      | Volume `tls-certificates`, mount at `/etc/memcached/tls`, args `-Z -o ssl_chain_cert -o ssl_key`, port 11212 |
-| MO-0032-005 | TLS Service port configuration                                 | tls-encryption      | Service port `memcached-tls` on 11212 targeting `memcached-tls`                                              |
-| MO-0032-006 | mTLS ca.crt volume projection and ssl_ca_cert arg              | tls-mtls            | Volume items include `ca.crt`, args include `-o ssl_ca_cert=/etc/memcached/tls/ca.crt`                       |
-| MO-0032-007 | mTLS preserves standard TLS configuration                      | tls-mtls            | All TLS assertions (volume, mount, args, ports) plus `ca.crt` additions                                      |
-| MO-0032-008 | Security tests follow Chainsaw conventions                     | All security tests  | Numbered YAML files, apply/assert flow, partial object matching, standard timeouts, `test-{name}` CR naming  |
-| MO-0032-009 | Tests are spec-level assertions only (no runtime verification) | All security tests  | Assertions on StatefulSet spec, Service spec, CR status; no pod logs or protocol connections                 |
+| REQ-ID      | Requirement                                                         | Test Scenario       | Key Assertions                                                                                                     |
+|-------------|---------------------------------------------------------------------|---------------------|--------------------------------------------------------------------------------------------------------------------|
+| MO-0032-001 | SASL Secret and CR configuration propagation                        | sasl-authentication | Secret with `password-file` key, CR with `sasl.enabled: true` and `credentialsSecretRef`                           |
+| MO-0032-002 | SASL StatefulSet volume, mount, and args                            | sasl-authentication | Volume `sasl-credentials`, mount at `/etc/memcached/sasl`, args `-Y /etc/memcached/sasl/password-file`             |
+| MO-0032-003 | TLS cert-manager Certificate creation                               | tls-encryption      | Self-signed Issuer, Certificate with `Ready=True`, Secret with `tls.crt`/`tls.key`                                 |
+| MO-0032-004 | TLS StatefulSet volume, mount, args, and port                       | tls-encryption      | Volume `tls-certificates`, mount at `/etc/memcached/tls`, args `-Z -o ssl_chain_cert -o ssl_key`, one port 11211   |
+| MO-0032-005 | TLS Service port configuration                                      | tls-encryption      | Service port `memcached` on 11211 alone, targeting `memcached`                                                     |
+| MO-0032-006 | mTLS ca.crt volume projection and ssl_ca_cert arg                   | tls-mtls            | Volume items include `ca.crt`, args include `-o ssl_ca_cert=/etc/memcached/tls/ca.crt`                             |
+| MO-0032-007 | mTLS preserves standard TLS configuration                           | tls-mtls            | All TLS assertions (volume, mount, args, ports) plus `ca.crt` additions                                            |
+| MO-0032-008 | Security tests follow Chainsaw conventions                          | All security tests  | Numbered YAML files, apply/assert flow, partial object matching, standard timeouts, `test-{name}` CR naming        |
+| MO-0032-009 | Spec-level assertions, plus one client connection in tls-encryption | All security tests  | Assertions on StatefulSet spec, Service spec, CR status; the client Pod `test-tls-client` is the one runtime check |
 
 ### Network & Service E2E Tests (MO-0033)
 
@@ -1016,9 +1046,9 @@ verify runtime protocol behavior. This means:
 |-----------------|---------------------------------------------------------------------|---------------------|------------------------------------------------------------------------------------------------|
 | REQ-E2E-NP-001  | NetworkPolicy creation with podSelector and port 11211              | network-policy      | NetworkPolicy with operator labels, policyTypes: [Ingress], ingress port 11211/TCP             |
 | REQ-E2E-NP-002  | allowedSources propagation to NetworkPolicy ingress from field      | network-policy      | Ingress `from` contains podSelector with `app: allowed-client`                                 |
-| REQ-E2E-NP-003  | TLS port 11212 added to NetworkPolicy when TLS enabled              | network-policy      | Ingress ports include 11211/TCP, 11212/TCP, 9150/TCP after enabling TLS and monitoring         |
+| REQ-E2E-NP-003  | TLS adds no port to the NetworkPolicy                               | network-policy      | Ingress ports are 11211/TCP and 9150/TCP after enabling TLS and monitoring                     |
 | REQ-E2E-NP-004  | NetworkPolicy deleted when networkPolicy disabled                   | network-policy      | Error assertion confirms NetworkPolicy no longer exists after disabling                        |
-| REQ-E2E-NP-005  | Monitoring port 9150 added to NetworkPolicy when monitoring enabled | network-policy      | Ingress ports include 9150/TCP alongside 11211/TCP and 11212/TCP                               |
+| REQ-E2E-NP-005  | Monitoring port 9150 added to NetworkPolicy when monitoring enabled | network-policy      | Ingress ports include 9150/TCP alongside 11211/TCP                                             |
 | REQ-E2E-SA-001  | Service annotations propagated from CR spec                         | service-annotations | Service metadata.annotations contains custom annotations, labels and headless spec preserved   |
 | REQ-E2E-SA-002  | Service annotations cleared when removed from CR spec               | service-annotations | Service metadata.annotations empty after patching `spec.service: null`, Service spec unchanged |
 | REQ-E2E-DOC-001 | Documentation updated with new test entries                         | (this document)     | network-policy and service-annotations sections, file structure, requirement coverage matrix   |
@@ -1091,7 +1121,7 @@ verify runtime protocol behavior. This means:
 | cert-manager required                              | Webhook and TLS/mTLS tests fail without cert-manager                                                                                | Documented as prerequisite; tests fail clearly with connection refused                                                     |
 | ServiceMonitor CRD required                        | monitoring-toggle and cr-deletion tests fail without CRD                                                                            | Documented as prerequisite; Chainsaw reports clear assertion error                                                         |
 | Sequential execution                               | Full suite takes longer than parallel execution                                                                                     | `parallel: 1` avoids resource contention on small clusters                                                                 |
-| No runtime protocol testing                        | SASL/TLS/mTLS tests verify StatefulSet spec, not actual memcached protocol                                                          | By design: tests are fast, deterministic, and need no memcached client                                                     |
+| No runtime protocol testing for SASL and mTLS      | SASL and mTLS tests verify StatefulSet spec, not actual memcached protocol                                                          | SASL and mTLS tests stay fast and deterministic. The TLS test connects from a client Pod in the cluster                    |
 | Certificate issuance delay                         | cert-manager may take time to issue certificates in CI                                                                              | Explicit `assert-certificate-ready` step waits for Ready=True within 120s                                                  |
 | No absence assertion for `ssl_ca_cert` in TLS test | Chainsaw asserts presence but not absence; TLS test cannot verify `ssl_ca_cert` absent when `enableClientCert` is false             | mTLS test asserts `ssl_ca_cert` present only when `enableClientCert: true`; combined, both tests confirm correct behavior  |
 | Annotation removal uses JMESPath absence check     | service-annotations test uses JMESPath to assert annotations are absent or empty after removal                                      | Assertion actively fails if annotations remain on the Service; upgrades confidence over simple field omission              |

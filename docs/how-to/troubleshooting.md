@@ -670,7 +670,7 @@ Set `podDisruptionBudget.enabled: false` during maintenance windows, then re-ena
 
 ### Symptom
 
-Application pods cannot connect to Memcached. Connections to port 11211 (or 11212 for TLS) time out or are refused.
+Application pods cannot connect to Memcached. Connections to port 11211 time out or are refused.
 
 ```bash
 # From a client pod:

@@ -175,7 +175,7 @@ Prometheus UI under **Status > Targets**.
 
 ## 4. TLS-Enabled
 
-Encrypts client-to-Memcached traffic using TLS. Memcached listens on the standard port 11211 (plaintext) and an additional TLS port 11212.
+Encrypts client-to-Memcached traffic using TLS. Memcached serves TLS on the standard port 11211; plaintext connections to it are reset.
 
 ### Create the TLS Secret
 
@@ -235,8 +235,8 @@ To also require client certificates (mTLS), add `enableClientCert: true`:
 
 **Resources created:**
 
-- **StatefulSet** `memcached-tls` -- 3 replicas with memcached args including `-Z -o ssl_chain_cert=/etc/memcached/tls/tls.crt -o ssl_key=/etc/memcached/tls/tls.key`, a volume mount for the TLS Secret, and container ports 11211 + 11212
-- **Service** `memcached-tls` -- headless Service with ports 11211 (memcached) and 11212 (memcached-tls)
+- **StatefulSet** `memcached-tls` -- 3 replicas with memcached args including `-Z -o ssl_chain_cert=/etc/memcached/tls/tls.crt -o ssl_key=/etc/memcached/tls/tls.key`, a volume mount for the TLS Secret, and container port 11211
+- **Service** `memcached-tls` -- headless Service with port 11211 (memcached)
 
 ---
 
@@ -390,7 +390,7 @@ spec:
 - **`maxUnavailable: 1`** -- During disruptions, at most 1 pod is unavailable. This is generally preferable to `minAvailable` for maintenance operations because it directly controls the disruption count regardless of total replicas.
 - **`preStopDelaySeconds: 15`** -- A 15-second delay before termination allows endpoints controllers to remove the pod from Service endpoints and clients to detect the change.
 - **Security contexts** -- Full pod hardening: non-root user (UID 11211), read-only filesystem, all capabilities dropped, seccomp RuntimeDefault profile. These settings align with Kubernetes Pod Security Standards at the `restricted` level.
-- **NetworkPolicy** -- Restricts ingress to `api-server` pods in the same namespace and `prometheus` pods in the `monitoring` namespace. Ports 11211 (memcached), 11212 (TLS), and 9150 (metrics) are included automatically based on the enabled features.
+- **NetworkPolicy** -- Restricts ingress to `api-server` pods in the same namespace and `prometheus` pods in the `monitoring` namespace. Ports 11211 (memcached) and 9150 (metrics) are included automatically based on the enabled features.
 
 **Prerequisites:**
 
@@ -409,10 +409,10 @@ kubectl create secret tls memcached-prod-tls -n cache \
 **Resources created:**
 
 - **StatefulSet** `memcached-production` -- 5 replicas, 2 containers per pod (memcached + exporter), SASL + TLS volume mounts, soft anti-affinity, topology spread, graceful shutdown, full security contexts
-- **Service** `memcached-production` -- headless Service with ports 11211, 11212, and 9150
+- **Service** `memcached-production` -- headless Service with ports 11211 and 9150
 - **PodDisruptionBudget** `memcached-production` -- `maxUnavailable: 1`
 - **ServiceMonitor** `memcached-production` -- scrapes port 9150 every 15s
-- **NetworkPolicy** `memcached-production` -- ingress restricted to specified pods on ports 11211, 11212, and 9150
+- **NetworkPolicy** `memcached-production` -- ingress restricted to specified pods on ports 11211 and 9150
 
 ---
 
