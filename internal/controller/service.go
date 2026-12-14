@@ -33,15 +33,6 @@ func constructService(mc *memcachedv1beta1.Memcached, svc *corev1.Service) {
 		},
 	}
 
-	if mc.IsTLSEnabled() {
-		ports = append(ports, corev1.ServicePort{
-			Name:       tlsPortName,
-			Port:       PortMemcachedTLS,
-			TargetPort: intstr.FromString(tlsPortName),
-			Protocol:   corev1.ProtocolTCP,
-		})
-	}
-
 	if mc.IsMonitoringEnabled() {
 		ports = append(ports, corev1.ServicePort{
 			Name:       metricsPortName,

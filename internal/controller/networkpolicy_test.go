@@ -113,7 +113,7 @@ func TestConstructNetworkPolicy(t *testing.T) {
 			wantFrom: nil,
 		},
 		{
-			name: "with TLS enabled adds TLS port",
+			name: "with TLS enabled adds no port",
 			mc: &memcachedv1beta1.Memcached{
 				ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMyCache, Namespace: testDefaultNamespace},
 				Spec: memcachedv1beta1.MemcachedSpec{
@@ -125,7 +125,6 @@ func TestConstructNetworkPolicy(t *testing.T) {
 			},
 			wantPorts: []networkingv1.NetworkPolicyPort{
 				{Protocol: &tcp, Port: intstrPtr(intstr.FromInt32(11211))},
-				{Protocol: &tcp, Port: intstrPtr(intstr.FromInt32(11212))},
 			},
 			wantFrom: nil,
 		},
@@ -143,7 +142,6 @@ func TestConstructNetworkPolicy(t *testing.T) {
 			},
 			wantPorts: []networkingv1.NetworkPolicyPort{
 				{Protocol: &tcp, Port: intstrPtr(intstr.FromInt32(11211))},
-				{Protocol: &tcp, Port: intstrPtr(intstr.FromInt32(11212))},
 				{Protocol: &tcp, Port: intstrPtr(intstr.FromInt32(9150))},
 			},
 			wantFrom: nil,
@@ -517,11 +515,11 @@ func TestConstructNetworkPolicy_Idempotent(t *testing.T) {
 
 	rule := np.Spec.Ingress[0]
 
-	// With both TLS and monitoring enabled, expect 3 ports: 11211, 11212, 9150.
-	if len(rule.Ports) != 3 {
-		t.Fatalf("expected 3 ports, got %d", len(rule.Ports))
+	// With both TLS and monitoring enabled, expect 2 ports: 11211, 9150.
+	if len(rule.Ports) != 2 {
+		t.Fatalf("expected 2 ports, got %d", len(rule.Ports))
 	}
-	wantPortValues := []int32{11211, 11212, 9150}
+	wantPortValues := []int32{11211, 9150}
 	for i, wantVal := range wantPortValues {
 		if int32(rule.Ports[i].Port.IntValue()) != wantVal {
 			t.Errorf("port[%d] = %d, want %d", i, rule.Ports[i].Port.IntValue(), wantVal)

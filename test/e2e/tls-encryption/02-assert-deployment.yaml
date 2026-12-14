@@ -40,9 +40,6 @@ spec:
             - name: memcached
               containerPort: 11211
               protocol: TCP
-            - name: memcached-tls
-              containerPort: 11212
-              protocol: TCP
           volumeMounts:
             - name: tls-certificates
               mountPath: /etc/memcached/tls

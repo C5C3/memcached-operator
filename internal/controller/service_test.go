@@ -311,28 +311,21 @@ func TestConstructService_TLSEnabled(t *testing.T) {
 
 	constructService(mc, svc)
 
-	if len(svc.Spec.Ports) != 2 {
-		t.Fatalf("expected 2 ports, got %d", len(svc.Spec.Ports))
+	if len(svc.Spec.Ports) != 1 {
+		t.Fatalf("expected 1 port, got %d", len(svc.Spec.Ports))
 	}
 
 	if svc.Spec.Ports[0].Name != testPortName {
-		t.Errorf("first port name = %q, want %q", svc.Spec.Ports[0].Name, testPortName)
+		t.Errorf("port name = %q, want %q", svc.Spec.Ports[0].Name, testPortName)
 	}
 	if svc.Spec.Ports[0].Port != 11211 {
-		t.Errorf("first port = %d, want 11211", svc.Spec.Ports[0].Port)
+		t.Errorf("port = %d, want 11211", svc.Spec.Ports[0].Port)
 	}
-
-	if svc.Spec.Ports[1].Name != tlsPortName {
-		t.Errorf("second port name = %q, want %q", svc.Spec.Ports[1].Name, tlsPortName)
+	if svc.Spec.Ports[0].TargetPort != intstr.FromString(testPortName) {
+		t.Errorf("targetPort = %v, want %q", svc.Spec.Ports[0].TargetPort, testPortName)
 	}
-	if svc.Spec.Ports[1].Port != 11212 {
-		t.Errorf("second port = %d, want 11212", svc.Spec.Ports[1].Port)
-	}
-	if svc.Spec.Ports[1].TargetPort != intstr.FromString(tlsPortName) {
-		t.Errorf("second targetPort = %v, want %q", svc.Spec.Ports[1].TargetPort, tlsPortName)
-	}
-	if svc.Spec.Ports[1].Protocol != corev1.ProtocolTCP {
-		t.Errorf("second protocol = %q, want TCP", svc.Spec.Ports[1].Protocol)
+	if svc.Spec.Ports[0].Protocol != corev1.ProtocolTCP {
+		t.Errorf("protocol = %q, want TCP", svc.Spec.Ports[0].Protocol)
 	}
 }
 
@@ -395,8 +388,8 @@ func TestConstructService_TLSWithMonitoring(t *testing.T) {
 
 	constructService(mc, svc)
 
-	if len(svc.Spec.Ports) != 3 {
-		t.Fatalf("expected 3 ports, got %d", len(svc.Spec.Ports))
+	if len(svc.Spec.Ports) != 2 {
+		t.Fatalf("expected 2 ports, got %d", len(svc.Spec.Ports))
 	}
 
 	// Port 11211 (memcached).
@@ -407,20 +400,12 @@ func TestConstructService_TLSWithMonitoring(t *testing.T) {
 		t.Errorf("port[0] = %d, want 11211", svc.Spec.Ports[0].Port)
 	}
 
-	// Port 11212 (memcached-tls).
-	if svc.Spec.Ports[1].Name != tlsPortName {
-		t.Errorf("port[1] name = %q, want %q", svc.Spec.Ports[1].Name, tlsPortName)
-	}
-	if svc.Spec.Ports[1].Port != 11212 {
-		t.Errorf("port[1] = %d, want 11212", svc.Spec.Ports[1].Port)
-	}
-
 	// Port 9150 (metrics).
-	if svc.Spec.Ports[2].Name != testMetricsPort {
-		t.Errorf("port[2] name = %q, want %q", svc.Spec.Ports[2].Name, "metrics")
+	if svc.Spec.Ports[1].Name != testMetricsPort {
+		t.Errorf("port[1] name = %q, want %q", svc.Spec.Ports[1].Name, "metrics")
 	}
-	if svc.Spec.Ports[2].Port != 9150 {
-		t.Errorf("port[2] = %d, want 9150", svc.Spec.Ports[2].Port)
+	if svc.Spec.Ports[1].Port != 9150 {
+		t.Errorf("port[1] = %d, want 9150", svc.Spec.Ports[1].Port)
 	}
 }
 

@@ -29,14 +29,6 @@ func constructNetworkPolicy(mc *memcachedv1beta1.Memcached, np *networkingv1.Net
 		},
 	}
 
-	// Add TLS port when TLS is enabled.
-	if mc.IsTLSEnabled() {
-		ports = append(ports, networkingv1.NetworkPolicyPort{
-			Protocol: protocolPtr(corev1.ProtocolTCP),
-			Port:     intstrPtr(intstr.FromInt32(PortMemcachedTLS)),
-		})
-	}
-
 	// Add metrics port when monitoring is enabled.
 	if mc.IsMonitoringEnabled() {
 		ports = append(ports, networkingv1.NetworkPolicyPort{
