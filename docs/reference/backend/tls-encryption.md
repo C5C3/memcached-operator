@@ -4,7 +4,7 @@ Reference documentation for the Memcached operator's optional TLS encryption
 feature that configures Memcached to accept encrypted client connections using
 TLS certificates from a Kubernetes Secret.
 
-**Source**: `internal/controller/deployment.go`, `internal/controller/service.go`, `api/v1alpha1/memcached_types.go`
+**Source**: `internal/controller/deployment.go`, `api/v1alpha1/memcached_types.go`
 
 ## Overview
 
@@ -13,27 +13,30 @@ Memcached process with TLS encryption using certificates from a referenced
 Kubernetes Secret. This enables encrypted in-transit communication between
 Memcached clients and the server.
 
-The feature configures three resources:
+The feature configures two resources:
 
-1. **StatefulSet** — the TLS certificate Secret is mounted as a volume, Memcached
-   args include `-Z` (enable TLS) and `-o ssl_chain_cert`/`ssl_key` options, and
-   an additional container port 11212 (`memcached-tls`) is exposed.
-2. **Service** — a `memcached-tls` port (11212/TCP) is added to the headless
-   Service alongside the existing `memcached` port (11211/TCP).
-3. **CRD** — the `TLSSpec` struct defines `enabled`, `certificateSecretRef`, and
+1. **StatefulSet** — the TLS certificate Secret is mounted as a volume, and
+   Memcached args include `-Z` (enable TLS) and `-o ssl_chain_cert`/`ssl_key`
+   options.
+2. **CRD** — the `TLSSpec` struct defines `enabled`, `certificateSecretRef`, and
    `enableClientCert` fields under `spec.security.tls`.
 
-When TLS is enabled, both plaintext (11211) and TLS (11212) ports are exposed,
-allowing gradual client migration. Probes continue to use port 11211 for
-simplicity. The per-pod entries in `status.serverList` also name port 11211
-when TLS is enabled.
+TLS adds no port, and the Service and the NetworkPolicy are the same with and
+without TLS.
+
+When TLS is enabled, memcached serves TLS on its one port, 11211. A plaintext
+connection to that port is reset, so every client of the instance must speak
+TLS: there is no second port and no mixed mode. The liveness and readiness
+probes are TCP socket checks on 11211. They complete no TLS handshake and work
+with TLS on. The per-pod entries in `status.serverList` name port 11211 with
+and without TLS.
 
 Optionally, mutual TLS (mTLS) can be enabled via `enableClientCert: true`, which
 adds the `-o ssl_ca_cert` flag so Memcached verifies client certificates using
 the CA certificate from the same Secret.
 
-The feature is opt-in — no TLS flags, volumes, mounts, or TLS port are
-configured unless `spec.security.tls.enabled` is explicitly set to `true`.
+The feature is opt-in — no TLS flags, volumes, or mounts are configured unless
+`spec.security.tls.enabled` is explicitly set to `true`.
 
 ---
 
@@ -137,12 +140,11 @@ In `constructStatefulSet`, TLS configuration is applied as follows:
 | `spec.security.tls.certificateSecretRef` | `spec.template.spec.volumes[]` — Secret volume named `tls-certificates` |
 | `spec.security.tls.enableClientCert`     | Container args include `-o ssl_ca_cert`; volume includes `ca.crt` item  |
 
-Container ports when TLS is enabled:
+Container ports, with and without TLS:
 
-| Port  | Name            | Protocol |
-|-------|-----------------|----------|
-| 11211 | `memcached`     | TCP      |
-| 11212 | `memcached-tls` | TCP      |
+| Port  | Name        | Protocol |
+|-------|-------------|----------|
+| 11211 | `memcached` | TCP      |
 
 Volume mount on the `memcached` container:
 
@@ -154,15 +156,14 @@ Volume mount on the `memcached` container:
 
 ## Service Mapping
 
-In `constructService`, when TLS is enabled, port 11212 is added:
+`constructService` has no TLS branch. The Service has the one `memcached` port
+with and without TLS:
 
-| Port  | Name            | Target Port     | Protocol |
-|-------|-----------------|-----------------|----------|
-| 11211 | `memcached`     | `memcached`     | TCP      |
-| 11212 | `memcached-tls` | `memcached-tls` | TCP      |
+| Port  | Name        | Target Port | Protocol |
+|-------|-------------|-------------|----------|
+| 11211 | `memcached` | `memcached` | TCP      |
 
-When TLS is disabled, only port 11211 is present. Metrics port 9150 continues to
-be included independently when `spec.monitoring.enabled` is `true`.
+Metrics port 9150 is added when `spec.monitoring.enabled` is `true`.
 
 ---
 
@@ -211,9 +212,6 @@ spec:
             - name: memcached
               containerPort: 11211
               protocol: TCP
-            - name: memcached-tls
-              containerPort: 11212
-              protocol: TCP
           volumeMounts:
             - name: tls-certificates
               mountPath: /etc/memcached/tls
@@ -237,10 +235,6 @@ spec:
     - name: memcached
       port: 11211
       targetPort: memcached
-      protocol: TCP
-    - name: memcached-tls
-      port: 11212
-      targetPort: memcached-tls
       protocol: TCP
 ```
 
@@ -296,8 +290,7 @@ Both SASL and TLS are configured simultaneously:
   `-Z`, `-o ssl_chain_cert`, `-o ssl_key` (TLS)
 - Two volumes are mounted: `sasl-credentials` at `/etc/memcached/sasl` and
   `tls-certificates` at `/etc/memcached/tls`
-- Container exposes both port 11211 (`memcached`) and port 11212
-  (`memcached-tls`)
+- Container exposes port 11211 (`memcached`) only
 
 ### TLS Disabled (Default)
 
@@ -310,23 +303,24 @@ spec:
   replicas: 3
 ```
 
-No TLS flags, volumes, volume mounts, or TLS port are configured on the
-StatefulSet. The Service has only the `memcached` port (11211/TCP).
+No TLS flags, volumes, or volume mounts are configured on the StatefulSet. The
+Service has only the `memcached` port (11211/TCP).
 
 ---
 
 ## Runtime Behavior
 
-| Action                          | Result                                                                                               |
-|---------------------------------|------------------------------------------------------------------------------------------------------|
-| Enable TLS (`enabled: true`)    | `-Z` and `ssl_*` args added; TLS volume and mount added; port 11212 added to StatefulSet and Service |
-| Set `enableClientCert: true`    | `-o ssl_ca_cert` arg added; `ca.crt` included in volume items                                        |
-| Change `certificateSecretRef`   | StatefulSet updated with new Secret reference                                                        |
-| Disable TLS (`enabled: false`)  | All TLS args, volume, mount, and port 11212 removed from StatefulSet and Service                     |
-| Remove `spec.security.tls`      | Same as disabled — all TLS artifacts removed                                                         |
-| Enable TLS + SASL               | Both feature sets coexist: separate volumes, mounts, and args                                        |
-| Reconcile twice with same spec  | No StatefulSet or Service update (idempotent)                                                        |
-| External drift (manual removal) | Corrected on next reconciliation cycle                                                               |
+| Action                                         | Result                                                        |
+|------------------------------------------------|---------------------------------------------------------------|
+| Enable TLS (`enabled: true`)                   | `-Z` and `ssl_*` args added; TLS volume and mount added       |
+| Plaintext client connects to a TLS-enabled pod | Connection reset                                              |
+| Set `enableClientCert: true`                   | `-o ssl_ca_cert` arg added; `ca.crt` included in volume items |
+| Change `certificateSecretRef`                  | StatefulSet updated with new Secret reference                 |
+| Disable TLS (`enabled: false`)                 | All TLS args, volume, and mount removed from StatefulSet      |
+| Remove `spec.security.tls`                     | Same as disabled — all TLS artifacts removed                  |
+| Enable TLS + SASL                              | Both feature sets coexist: separate volumes, mounts, and args |
+| Reconcile twice with same spec                 | No StatefulSet or Service update (idempotent)                 |
+| External drift (manual removal)                | Corrected on next reconciliation cycle                        |
 
 Each change to the pod template makes the StatefulSet replace its pods one at a
 time with a rolling update.
@@ -347,18 +341,12 @@ In `constructStatefulSet`:
 - `buildTLSVolume` result is appended to the volumes slice when non-nil
 - `buildTLSVolumeMount` result is appended to the memcached container's volume
   mounts when non-nil
-- Port 11212 (`memcached-tls`) is appended to container ports when TLS is enabled
 - TLS flags are included in args via `buildMemcachedArgs`
 
-In `constructService`:
-- Port 11212 (`memcached-tls`) is appended to the Service ports when
-  `spec.security.tls.enabled` is `true`
-
 No changes to the controller (`memcached_controller.go`) are needed — the
-existing `reconcileStatefulSet` and `reconcileService` call the builder functions
-which now include TLS logic.
+existing `reconcileStatefulSet` calls the builder function, which now includes
+TLS logic.
 
 The TLS implementation follows the same pattern as SASL authentication
 (MO-0017): pure builder functions for volume/mount, extended args function, and
-integration into the existing `constructStatefulSet` and `constructService`
-functions.
+integration into the existing `constructStatefulSet` function.
