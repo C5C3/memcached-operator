@@ -115,6 +115,8 @@ Complete field reference for the `Memcached` Custom Resource Definition.
 | `exporterResources` | [`*ResourceRequirements`](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | --                                  | --         | Resource requests/limits for the exporter sidecar container          |
 | `serviceMonitor`    | [`*ServiceMonitorSpec`](#servicemonitorspec)                                                                        | --                                  | --         | Prometheus ServiceMonitor resource configuration                     |
 
+With TLS enabled, the exporter connects to memcached over TLS, which needs memcached-exporter v0.11.1 or later. With `clientAuth: required` it presents the server's certificate as its client certificate. Monitoring cannot be combined with [SASL](#saslspec), because memcached-exporter cannot authenticate to memcached. See [Exporter Sidecar Injection](backend/exporter-sidecar-injection.md#tls).
+
 ---
 
 ## ServiceMonitorSpec
@@ -355,6 +357,7 @@ The validation webhook enforces cross-field constraints that cannot be expressed
 | TLS certificate source exclusive    | `security.tls.enabled` is `true`                                | `certificateSecretRef.name` and `issuerRef` are mutually exclusive                                                                   |
 | clientAuth matches enableClientCert | `security.tls.enableClientCert` is `true`                       | `clientAuth` must be unset or `required`                                                                                             |
 | Memcached version for TLS           | `security.tls.enabled` is `true`                                | The image tag must not name a memcached version below 1.5.13                                                                         |
+| Monitoring excludes SASL            | `monitoring.enabled` and `security.sasl.enabled` are `true`     | Monitoring cannot be combined with SASL, unless the stored instance already has both (then a warning)                                |
 | Replicas/autoscaling mutex          | `autoscaling.enabled` is `true`                                 | `spec.replicas` must not be set                                                                                                      |
 | minReplicas <= maxReplicas          | `autoscaling.enabled` is `true` with `minReplicas` set          | `minReplicas` must not exceed `maxReplicas`                                                                                          |
 | CPU request for HPA                 | `autoscaling.enabled` with CPU utilization metric               | `resources.requests.cpu` must be set                                                                                                 |
@@ -365,10 +368,12 @@ The image check reads `spec.image`, or `memcached:1.6` when it is not set, and j
 
 The validation webhook admits these CRs and returns a warning, which `kubectl` prints:
 
-| Condition                                                             | Warning                                                                                                                                                                |
-|-----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `security.tls.enableClientCert` is `true`                             | `spec.security.tls.enableClientCert is deprecated; use clientAuth: required`                                                                                           |
-| `security.tls.enabled` is `true` and the image check gives no verdict | `spec.image "<image>": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls` |
+| Condition                                                                                                          | Warning                                                                                                                                                                                                                                               |
+|--------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Update of an instance that already had `monitoring.enabled` and `security.sasl.enabled` set to `true`              | `spec.monitoring.enabled: memcached-exporter cannot authenticate to memcached, so this instance reports no metrics while spec.security.sasl is enabled; disable one of the two`                                                                       |
+| `security.tls.enableClientCert` is `true`                                                                          | `spec.security.tls.enableClientCert is deprecated; use clientAuth: required`                                                                                                                                                                          |
+| `security.tls.enabled` is `true` and the image check gives no verdict                                              | `spec.image "<image>": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls`                                                                                |
+| `monitoring.enabled` and `security.tls.enabled` are `true`, with `clientAuth: required` and `certificateSecretRef` | `spec.monitoring.enabled: with clientAuth "required" the exporter presents tls.crt from Secret "<name>" to memcached; unless that certificate allows client authentication and is signed by the Secret's ca.crt, the exporter reports memcached_up 0` |
 
 ---
 
@@ -389,7 +394,7 @@ spec: {}
 
 ### Full
 
-A comprehensive example using all available fields.
+A comprehensive example of the available fields. SASL is commented out, because it cannot be combined with monitoring.
 
 ```yaml
 apiVersion: memcached.c5c3.io/v1beta1
@@ -460,10 +465,12 @@ spec:
       capabilities:
         drop:
           - ALL
-    sasl:
-      enabled: true
-      credentialsSecretRef:
-        name: memcached-sasl-credentials
+    # SASL excludes monitoring.enabled: true, because memcached-exporter cannot
+    # authenticate to memcached. To use SASL, disable monitoring.
+    # sasl:
+    #   enabled: true
+    #   credentialsSecretRef:
+    #     name: memcached-sasl-credentials
     tls:
       enabled: true
       certificateSecretRef:

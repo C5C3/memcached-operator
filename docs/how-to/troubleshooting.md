@@ -526,7 +526,7 @@ kubectl apply -k config/crd
 
 ### Symptom
 
-Prometheus cannot scrape memcached metrics. The exporter target is down or missing from Prometheus targets.
+Prometheus cannot scrape memcached metrics. The exporter target is down or missing from Prometheus targets, or the target is up and reports `memcached_up 0` (see [Exporter Cannot Reach Memcached](#exporter-cannot-reach-memcached)).
 
 ### Diagnosis
 
@@ -643,6 +643,44 @@ spec:
         cpu: 100m
         memory: 64Mi
 ```
+
+### Exporter Cannot Reach Memcached
+
+Prometheus scrapes the target, but the metrics page shows `memcached_up 0`
+instead of the memcached statistics. The exporter has no probes, so the pod
+stays ready and the CR stays `Ready=True`. The exporter logs the reason on each
+scrape:
+
+```bash
+kubectl logs <pod-name> -n <namespace> -c exporter --tail=20
+```
+
+| Log message                                        | Cause                                                                                                                  | Fix                                                                                                                                  |
+|----------------------------------------------------|------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------|
+| `client error: unauthenticated`                    | SASL is enabled, and memcached-exporter cannot authenticate to memcached                                               | Disable `spec.monitoring` or `spec.security.sasl`                                                                                    |
+| `remote error: tls: unsupported certificate`       | `clientAuth: required`, and the certificate the exporter presents does not allow client authentication                 | With `certificateSecretRef`, issue `tls.crt` with the extended key usages `serverAuth` and `clientAuth`. With `issuerRef`, see below |
+| `remote error: tls: unknown certificate authority` | `clientAuth: required`, and the Secret's `ca.crt` does not verify `tls.crt`                                            | Add the CA that signed `tls.crt` to `ca.crt`, which can hold several CA certificates                                                 |
+| `unknown long flag '--memcached.tls.enable'`       | TLS is enabled, and `spec.monitoring.exporterImage` is older than v0.11.1. This exporter exits, so the pod crash-loops | Raise `exporterImage` to v0.11.1 or later, or remove it to use the default                                                           |
+
+With `issuerRef`, the operator requests the usage `client auth` when you enable
+monitoring or switch to `clientAuth: required`, and cert-manager reissues the
+certificate. Until the pods have restarted with it, the exporter presents the
+old certificate and logs `unsupported certificate`. Check that the Certificate
+has the usage and is ready:
+
+```bash
+kubectl get certificate <name>-tls -n <namespace> \
+  -o jsonpath='{.spec.usages}{" ready="}{.status.conditions[?(@.type=="Ready")].status}{"\n"}'
+```
+
+The webhook rejects a CR that enables monitoring and SASL together:
+
+```text
+spec.monitoring.enabled: Invalid value: true: monitoring cannot be combined with spec.security.sasl: memcached-exporter cannot authenticate to memcached, so it would report no metrics; disable one of the two
+```
+
+An instance that had both before the operator was upgraded keeps running, and
+each update of it returns a warning instead.
 
 ---
 

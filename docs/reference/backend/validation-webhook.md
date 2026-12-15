@@ -33,7 +33,7 @@ Operations: `create`, `update`
 
 ## Validation Rules
 
-The webhook enforces seven categories of validation rules. All rules are
+The webhook enforces eight categories of validation rules. All rules are
 evaluated on every request, and errors are aggregated into a single
 `StatusError` response. Some admitted CRs also get warnings (see
 [Warnings](#warnings)).
@@ -206,6 +206,31 @@ spec.resources.requests.cpu: Required value:
   resources.requests.cpu is required when using CPU utilization metrics
 ```
 
+### Monitoring with SASL
+
+Rejects monitoring together with SASL, because memcached-exporter cannot
+authenticate to memcached and would report no metrics.
+
+| Field                     | Constraint                                                     |
+|---------------------------|----------------------------------------------------------------|
+| `spec.monitoring.enabled` | Must not be `true` when `spec.security.sasl.enabled` is `true` |
+
+This is the only rule that looks at the stored object. On an update it admits
+the new object when the stored one already had both, and returns a
+[warning](#warnings) instead. memcached itself works on such an instance, and a
+rejection would block each later update of it, including the one that removes
+the finalizer of a foreground deletion. After one of the two has been disabled,
+enabling it again is rejected.
+
+**Skip condition**: Validation is skipped when monitoring or SASL is not
+enabled, or when the stored object already had both.
+
+**Error example**:
+```text
+spec.monitoring.enabled: Invalid value: true:
+  monitoring cannot be combined with spec.security.sasl: memcached-exporter cannot authenticate to memcached, so it would report no metrics; disable one of the two
+```
+
 ### Delete Operations (REQ-010)
 
 `DELETE` operations are always allowed. `ValidateDelete` returns nil without
@@ -217,14 +242,17 @@ performing any checks.
 `validationWarnings` together with the validation result. The API server
 passes them to the client, and `kubectl` prints each as `Warning: <text>`.
 
-| Condition                                      | Warning                                                                                                                                                                |
-|------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `spec.security.tls.enableClientCert` is `true` | `spec.security.tls.enableClientCert is deprecated; use clientAuth: required`                                                                                           |
-| TLS enabled and the image check is unknown     | `spec.image "<image>": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls` |
+| Condition                                                                                   | Warning                                                                                                                                                                                                                                               |
+|---------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Update, and the stored and the new object both enable monitoring and SASL                   | `spec.monitoring.enabled: memcached-exporter cannot authenticate to memcached, so this instance reports no metrics while spec.security.sasl is enabled; disable one of the two`                                                                       |
+| `spec.security.tls.enableClientCert` is `true`                                              | `spec.security.tls.enableClientCert is deprecated; use clientAuth: required`                                                                                                                                                                          |
+| TLS enabled and the image check is unknown                                                  | `spec.image "<image>": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls`                                                                                |
+| Monitoring and TLS enabled, `clientAuth: required`, certificate from `certificateSecretRef` | `spec.monitoring.enabled: with clientAuth "required" the exporter presents tls.crt from Secret "<name>" to memcached; unless that certificate allows client authentication and is signed by the Secret's ca.crt, the exporter reports memcached_up 0` |
 
-`validationWarnings` returns no warning when `spec.security` or
-`spec.security.tls` is nil. The deprecation warning comes first when both
-apply.
+When several conditions apply, the warnings come in the order of the table.
+The last three need `spec.security.tls`. The webhook does not read the Secret,
+so the last warning also appears for a suitable certificate. A rejected request
+that introduces monitoring with SASL carries the error, not the first warning.
 
 ---
 
@@ -295,6 +323,25 @@ spec:
 ```
 
 **Error**: `spec.security.tls.certificateSecretRef.name: Required value: certificateSecretRef.name or issuerRef is required when TLS is enabled`
+
+### Rejected: Monitoring with SASL
+
+```yaml
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: my-cache
+spec:
+  monitoring:
+    enabled: true         # memcached-exporter cannot authenticate
+  security:
+    sasl:
+      enabled: true
+      credentialsSecretRef:
+        name: my-cache-sasl
+```
+
+**Error**: `spec.monitoring.enabled: Invalid value: true: monitoring cannot be combined with spec.security.sasl: memcached-exporter cannot authenticate to memcached, so it would report no metrics; disable one of the two`
 
 ### Rejected: Both issuerRef and certificateSecretRef
 
@@ -529,6 +576,7 @@ sections — all nil-guarded validations are skipped.
 | Update CR to invalid config                                                                                         | Rejected with field errors                                             |
 | Update CR to valid config                                                                                           | Accepted                                                               |
 | Update a stored CR that a newer rule rejects, such as TLS on `memcached:1.4.39`                                     | Rejected: the update is validated in full, not only the changed fields |
+| Update a stored CR that already enables monitoring and SASL                                                         | Accepted with a warning; the only rule that looks at the stored object |
 | Delete CR                                                                                                           | Always accepted (no validation on delete)                              |
 | Webhook unavailable                                                                                                 | Request rejected (failurePolicy=Fail)                                  |
 | Minimal CR (empty spec)                                                                                             | Accepted — defaulting webhook fills fields before validation runs      |
@@ -549,13 +597,14 @@ func (v *MemcachedCustomValidator) ValidateUpdate(ctx context.Context, oldObj *M
 func (v *MemcachedCustomValidator) ValidateDelete(ctx context.Context, obj *Memcached) (admission.Warnings, error)
 ```
 
-Both `ValidateCreate` and `ValidateUpdate` return `validationWarnings(obj)`
-and delegate the errors to `validateMemcached`, which aggregates errors from
-six internal functions. `ValidateUpdate` validates the new object and ignores
-the old one.
+Both `ValidateCreate` and `ValidateUpdate` return the warnings from
+`validationWarnings` and delegate the errors to `validateMemcached`, which
+aggregates errors from seven internal functions. `ValidateUpdate` passes the
+stored object as `oldObj`, `ValidateCreate` passes nil. Only the rule and the
+warning for monitoring with SASL read `oldObj`.
 
 ```go
-func validateMemcached(mc *Memcached) error {
+func validateMemcached(oldObj, mc *Memcached) error {
     allErrs := slices.Concat(
         validateMemoryLimit(mc),
         validatePDB(mc),
@@ -563,6 +612,7 @@ func validateMemcached(mc *Memcached) error {
         validateSecuritySecretRefs(mc),
         validateTLS(mc),
         validateAutoscaling(mc),
+        validateMonitoringWithSASL(oldObj, mc),
     )
     // ...
 }

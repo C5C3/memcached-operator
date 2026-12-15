@@ -19,14 +19,14 @@ cached whatever their labels, and Secrets are cached as stripped metadata.
 
 | Kind                      | Cached form                    | Label selector | Number of cached objects                                                                  | Bytes per object |
 |---------------------------|--------------------------------|----------------|-------------------------------------------------------------------------------------------|------------------|
-| `Memcached`               | Full object                    | None           | Memcached instances in the watched namespaces                                             | 4.7 KiB          |
-| `StatefulSet`             | Full object                    | managed-by     | One per Memcached instance                                                                | 10.2 KiB         |
+| `Memcached`               | Full object                    | None           | Memcached instances in the watched namespaces                                             | 4.8 KiB          |
+| `StatefulSet`             | Full object                    | managed-by     | One per Memcached instance                                                                | 10.4 KiB         |
 | `Service`                 | Full object                    | managed-by     | One per Memcached instance                                                                | 3.2 KiB          |
 | `HorizontalPodAutoscaler` | Full object                    | managed-by     | One per instance with autoscaling enabled                                                 | 2.7 KiB          |
 | `PodDisruptionBudget`     | Full object                    | managed-by     | One per instance with the PodDisruptionBudget enabled                                     | 2.4 KiB          |
 | `NetworkPolicy`           | Full object                    | managed-by     | One per instance with the NetworkPolicy enabled                                           | 2.5 KiB          |
-| `ServiceMonitor`          | Full object                    | managed-by     | One per instance with the ServiceMonitor enabled                                          | 3.0 KiB          |
-| `Secret`                  | Metadata, five fields stripped | None           | Secrets in the watched namespaces                                                         | 0.6 KiB          |
+| `ServiceMonitor`          | Full object                    | managed-by     | One per instance with the ServiceMonitor enabled                                          | 3.1 KiB          |
+| `Secret`                  | Metadata, five fields stripped | None           | Secrets in the watched namespaces                                                         | 0.7 KiB          |
 | `Deployment`              | Full object                    | managed-by     | Legacy Deployments not yet migrated                                                       | Not measured     |
 | `Certificate`             | Metadata                       | managed-by     | One per instance with `tls.issuerRef`; cached only when cert-manager was found at startup | Not measured     |
 
@@ -132,11 +132,11 @@ creates:
 
 The expected cache size is the sum, over the kinds in the table, of the number
 of cached objects times the bytes per object. An instance with every optional
-object enabled costs 28.7 KiB for the Memcached resource and
+object enabled costs 29.1 KiB for the Memcached resource and
 its six owned objects. The footprint spec does not measure the Certificate
 metadata of an instance with `tls.issuerRef`. For example, 100 such instances
-and 1,000 Secrets in the watched namespaces come to 100 × 28.7 KiB + 1,000 × 0.6 KiB = 3,470 KiB, about
-3.4 MiB. The figures cover the cached objects only, not the rest of the
+and 1,000 Secrets in the watched namespaces come to 100 × 29.1 KiB + 1,000 × 0.7 KiB = 3,610 KiB, about
+3.5 MiB. The figures cover the cached objects only, not the rest of the
 manager's memory, which the footprint spec does not measure.
 
 The limit is `resources.limits.memory` of the manager container, 128Mi by
@@ -152,7 +152,7 @@ default on both install paths:
 
 The figures come from one run of the footprint spec
 (`internal/controller/cache_footprint_test.go`, Ginkgo label `footprint`) with
-Go 1.27.4 and envtest Kubernetes 1.32.0, each rounded up to the next 0.1 KiB:
+Go 1.27.5 and envtest Kubernetes 1.32.0, each rounded up to the next 0.1 KiB:
 
 ```bash
 make kustomize envtest
@@ -162,7 +162,7 @@ KUBEBUILDER_ASSETS="$(bin/setup-envtest use 1.32.0 --bin-dir "$PWD/bin" -p path)
 ```
 
 The spec creates 100 Memcached instances in a fresh namespace, each with its
-own SASL Secret holding 16384 random bytes and with autoscaling, the
+own TLS Secret holding 16384 random bytes in `tls.key` and with autoscaling, the
 PodDisruptionBudget, the ServiceMonitor, and the NetworkPolicy enabled, so each
 of the eight measured kinds has 100 objects. For each kind it builds a cache
 from `controller.CacheOptions` scoped to that namespace, syncs the kind's

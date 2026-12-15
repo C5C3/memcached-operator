@@ -100,6 +100,19 @@ its own certificate and verifies client certificates against it:
 - **With `certificateSecretRef`**, client certificates must be signed by the CA
   in the Secret's `ca.crt`.
 
+The operator's memcached-exporter is a client too. With monitoring enabled and
+`required`, it presents the server's own certificate:
+
+- **With `issuerRef`**, there is nothing to do. The operator requests the
+  certificate with the usage `client auth`.
+- **With `certificateSecretRef`**, `tls.crt` must allow client authentication
+  (its extended key usage contains `clientAuth`, or it has none), and the
+  Secret's `ca.crt` must verify it. Otherwise memcached refuses the exporter,
+  and it reports `memcached_up 0`. The webhook returns a warning that says so,
+  also for a suitable certificate, because it does not read the Secret.
+
+With `none` and `optional` the exporter connects without a certificate.
+
 A client certificate from the CA issuer the Memcached names in `issuerRef`:
 
 ```yaml
