@@ -65,7 +65,7 @@ func computeSecretHash(secrets ...*corev1.Secret) string {
 }
 
 // fetchReferencedSecrets collects the Secrets referenced by the Memcached CR's Security spec
-// (SASL credentials and TLS certificates). It returns the found Secrets and the names of
+// (SASL credentials and the TLS certificate Secret that TLSSecretName names). It returns the found Secrets and the names of
 // those the API server reports as not found. Any other read error is returned at once,
 // with no found or missing Secrets, so the caller can fail the reconcile instead of
 // treating a transient failure as a missing Secret.
@@ -81,8 +81,8 @@ func fetchReferencedSecrets(ctx context.Context, c client.Reader, mc *memcachedv
 			names[name] = struct{}{}
 		}
 	}
-	if mc.Spec.Security.TLS != nil && mc.Spec.Security.TLS.Enabled {
-		if name := mc.Spec.Security.TLS.CertificateSecretRef.Name; name != "" {
+	if mc.IsTLSEnabled() {
+		if name := mc.TLSSecretName(); name != "" {
 			names[name] = struct{}{}
 		}
 	}
@@ -134,7 +134,7 @@ func mapSecretToMemcached(c client.Client) handler.MapFunc {
 			if mc.Spec.Security.SASL != nil && mc.Spec.Security.SASL.CredentialsSecretRef.Name == secretName {
 				matched = true
 			}
-			if mc.Spec.Security.TLS != nil && mc.Spec.Security.TLS.CertificateSecretRef.Name == secretName {
+			if mc.TLSSecretName() == secretName {
 				matched = true
 			}
 
