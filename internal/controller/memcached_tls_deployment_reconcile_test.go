@@ -15,6 +15,16 @@ import (
 
 const testTLSVolumeName = "tls-certificates"
 
+// findVolume returns the volume named name, or nil when volumes has none.
+func findVolume(volumes []corev1.Volume, name string) *corev1.Volume {
+	for i := range volumes {
+		if volumes[i].Name == name {
+			return &volumes[i]
+		}
+	}
+	return nil
+}
+
 var _ = Describe("TLS StatefulSet Reconciliation", func() {
 
 	Context("TLS enabled (REQ-001, REQ-003, REQ-004, REQ-006, REQ-007)", func() {
@@ -112,6 +122,54 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 			Expect(tlsVol).NotTo(BeNil())
 			Expect(tlsVol.Secret.Items).To(HaveLen(3))
 			Expect(tlsVol.Secret.Items[2].Key).To(Equal("ca.crt"))
+		})
+
+		It("should include ssl_ca_cert, ssl_verify_mode=1, and the ca.crt item when clientAuth is optional", func() {
+			mc := validMemcached(uniqueName("tls-dep-optional"))
+			optional := memcachedv1beta1.TLSClientAuthOptional
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:              true,
+					CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecretName},
+					ClientAuth:           &optional,
+				},
+			}
+			Expect(k8sClient.Create(ctx, mc)).To(Succeed())
+
+			_, err := reconcileOnce(mc)
+			Expect(err).NotTo(HaveOccurred())
+
+			sts := fetchStatefulSet(mc)
+			args := sts.Spec.Template.Spec.Containers[0].Args
+			Expect(args[len(args)-4:]).To(Equal([]string{
+				"-o", "ssl_ca_cert=/etc/memcached/tls/ca.crt",
+				"-o", "ssl_verify_mode=1",
+			}))
+
+			tlsVol := findVolume(sts.Spec.Template.Spec.Volumes, testTLSVolumeName)
+			Expect(tlsVol).NotTo(BeNil())
+			Expect(tlsVol.Secret.Items).To(HaveLen(3))
+			Expect(tlsVol.Secret.Items[2].Key).To(Equal("ca.crt"))
+		})
+
+		It("should mount the Secret <name>-tls when issuerRef is set", func() {
+			mc := validMemcached(uniqueName("tls-dep-issuer"))
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:   true,
+					IssuerRef: &memcachedv1beta1.TLSIssuerRef{Name: testIssuerName},
+				},
+			}
+			Expect(k8sClient.Create(ctx, mc)).To(Succeed())
+
+			_, err := reconcileOnce(mc)
+			Expect(err).NotTo(HaveOccurred())
+
+			sts := fetchStatefulSet(mc)
+			tlsVol := findVolume(sts.Spec.Template.Spec.Volumes, testTLSVolumeName)
+			Expect(tlsVol).NotTo(BeNil())
+			Expect(tlsVol.Secret.SecretName).To(Equal(mc.Name + "-tls"))
+			Expect(tlsVol.Secret.Items).To(HaveLen(2))
 		})
 	})
 

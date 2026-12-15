@@ -54,8 +54,10 @@ func imageVersion(image string) string {
 // based on the provided configuration and optional SASL and TLS specs.
 // If config is nil, defaults are used. When SASL is enabled, the -Y flag is
 // appended pointing to the mounted password file. When TLS is enabled, the -Z flag
-// and ssl_chain_cert/ssl_key options are appended, and with EnableClientCert also
-// ssl_ca_cert and ssl_verify_mode=2, which makes memcached require a client certificate.
+// and ssl_chain_cert/ssl_key options are appended. ClientAuthMode then adds
+// ssl_ca_cert with ssl_verify_mode=1 for "optional", which verifies a certificate a
+// client presents, and ssl_verify_mode=2 for "required", which makes memcached
+// require a client certificate.
 func buildMemcachedArgs(config *memcachedv1beta1.MemcachedConfig, sasl *memcachedv1beta1.SASLSpec, tls *memcachedv1beta1.TLSSpec) []string {
 	// Apply defaults when config is nil.
 	if config == nil {
@@ -103,28 +105,39 @@ func buildMemcachedArgs(config *memcachedv1beta1.MemcachedConfig, sasl *memcache
 	}
 
 	// TLS encryption: -Z, -o ssl_chain_cert, -o ssl_key, optionally -o ssl_ca_cert and -o ssl_verify_mode.
-	if tls != nil && tls.Enabled {
-		args = append(args,
-			"-Z",
-			"-o", "ssl_chain_cert="+tlsMountPath+"/tls.crt",
-			"-o", "ssl_key="+tlsMountPath+"/tls.key",
-		)
-		if tls.EnableClientCert {
-			// ssl_ca_cert alone verifies nothing: memcached's ssl_verify_mode
-			// defaults to 0 (none). 2 (require) refuses a client that presents
-			// no certificate or one that ssl_ca_cert does not verify.
-			args = append(args,
-				"-o", "ssl_ca_cert="+tlsMountPath+"/ca.crt",
-				"-o", "ssl_verify_mode=2",
-			)
-		}
-	}
+	args = append(args, buildTLSArgs(tls)...)
 
 	// Append extra args at the end.
 	if len(config.ExtraArgs) > 0 {
 		args = append(args, config.ExtraArgs...)
 	}
 
+	return args
+}
+
+// buildTLSArgs returns the memcached arguments for tls, or nil when TLS is not enabled:
+// -Z with ssl_chain_cert and ssl_key, and for the ClientAuthMode "optional" and
+// "required" also ssl_ca_cert with ssl_verify_mode 1 and 2.
+func buildTLSArgs(tls *memcachedv1beta1.TLSSpec) []string {
+	if tls == nil || !tls.Enabled {
+		return nil
+	}
+	args := []string{
+		"-Z",
+		"-o", "ssl_chain_cert=" + tlsMountPath + "/tls.crt",
+		"-o", "ssl_key=" + tlsMountPath + "/tls.key",
+	}
+	// ssl_ca_cert alone verifies nothing: memcached's ssl_verify_mode defaults to
+	// 0 (none). 1 (request) refuses a client that presents a certificate ssl_ca_cert
+	// does not verify and accepts one that presents none. 2 (require) refuses a
+	// client that presents no certificate too.
+	switch tls.ClientAuthMode() {
+	case memcachedv1beta1.TLSClientAuthOptional:
+		args = append(args, "-o", "ssl_ca_cert="+tlsMountPath+"/ca.crt", "-o", "ssl_verify_mode=1")
+	case memcachedv1beta1.TLSClientAuthRequired:
+		args = append(args, "-o", "ssl_ca_cert="+tlsMountPath+"/ca.crt", "-o", "ssl_verify_mode=2")
+	case memcachedv1beta1.TLSClientAuthNone:
+	}
 	return args
 }
 
@@ -308,8 +321,9 @@ const (
 	PortMetrics   = 9150
 )
 
-// buildTLSVolume returns a Volume that projects the TLS certificate Secret,
-// or nil if TLS is not enabled.
+// buildTLSVolume returns a Volume that projects the TLS certificate Secret named by
+// TLSSecretName, with ca.crt when client certificates are verified, or nil if TLS is
+// not enabled.
 func buildTLSVolume(mc *memcachedv1beta1.Memcached) *corev1.Volume {
 	if !mc.IsTLSEnabled() {
 		return nil
@@ -318,14 +332,14 @@ func buildTLSVolume(mc *memcachedv1beta1.Memcached) *corev1.Volume {
 		{Key: "tls.crt", Path: "tls.crt"},
 		{Key: "tls.key", Path: "tls.key"},
 	}
-	if mc.Spec.Security.TLS.EnableClientCert {
+	if mc.Spec.Security.TLS.ClientAuthMode() != memcachedv1beta1.TLSClientAuthNone {
 		items = append(items, corev1.KeyToPath{Key: "ca.crt", Path: "ca.crt"})
 	}
 	return &corev1.Volume{
 		Name: tlsVolumeName,
 		VolumeSource: corev1.VolumeSource{
 			Secret: &corev1.SecretVolumeSource{
-				SecretName: mc.Spec.Security.TLS.CertificateSecretRef.Name,
+				SecretName: mc.TLSSecretName(),
 				Items:      items,
 			},
 		},

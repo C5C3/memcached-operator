@@ -2422,6 +2422,140 @@ func TestBuildMemcachedArgs_ClientCertWithoutTLS(t *testing.T) {
 	}
 }
 
+// tlsWithClientAuth returns an enabled TLSSpec for testTLSSecret with clientAuth set to mode.
+func tlsWithClientAuth(mode memcachedv1beta1.TLSClientAuth) *memcachedv1beta1.TLSSpec {
+	return &memcachedv1beta1.TLSSpec{
+		Enabled:              true,
+		CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecret},
+		ClientAuth:           &mode,
+	}
+}
+
+func TestBuildMemcachedArgs_ClientAuthOptional(t *testing.T) {
+	got := buildMemcachedArgs(nil, nil, tlsWithClientAuth(memcachedv1beta1.TLSClientAuthOptional))
+
+	expected := []string{
+		"-m", "64", "-c", testDefaultMaxConnectionsArg, "-t", "4", "-I", "1m",
+		"-Z",
+		"-o", testSSLChainCertOption,
+		"-o", testSSLKeyOption,
+		"-o", testSSLCACertOption,
+		"-o", testSSLVerifyModeRequestOption,
+	}
+	if !reflect.DeepEqual(got, expected) {
+		t.Errorf("buildMemcachedArgs()\ngot:  %v\nwant: %v", got, expected)
+	}
+}
+
+func TestBuildMemcachedArgs_ClientAuthNone(t *testing.T) {
+	expected := []string{
+		"-m", "64", "-c", testDefaultMaxConnectionsArg, "-t", "4", "-I", "1m",
+		"-Z",
+		"-o", testSSLChainCertOption,
+		"-o", testSSLKeyOption,
+	}
+	tests := []struct {
+		name string
+		tls  *memcachedv1beta1.TLSSpec
+	}{
+		{"clientAuth none", tlsWithClientAuth(memcachedv1beta1.TLSClientAuthNone)},
+		{"clientAuth unset and enableClientCert false", &memcachedv1beta1.TLSSpec{
+			Enabled:              true,
+			CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecret},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildMemcachedArgs(nil, nil, tt.tls)
+			if !reflect.DeepEqual(got, expected) {
+				t.Errorf("buildMemcachedArgs()\ngot:  %v\nwant: %v", got, expected)
+			}
+		})
+	}
+}
+
+func TestBuildMemcachedArgs_ClientAuthRequiredMatchesEnableClientCert(t *testing.T) {
+	enableClientCert := &memcachedv1beta1.TLSSpec{
+		Enabled:              true,
+		EnableClientCert:     true,
+		CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecret},
+	}
+
+	want := buildMemcachedArgs(nil, nil, enableClientCert)
+	got := buildMemcachedArgs(nil, nil, tlsWithClientAuth(memcachedv1beta1.TLSClientAuthRequired))
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("clientAuth: required args differ from enableClientCert: true args\ngot:  %v\nwant: %v", got, want)
+	}
+}
+
+func TestBuildTLSVolume_ClientAuth(t *testing.T) {
+	tests := []struct {
+		name      string
+		tls       *memcachedv1beta1.TLSSpec
+		wantItems int
+	}{
+		{"clientAuth optional", tlsWithClientAuth(memcachedv1beta1.TLSClientAuthOptional), 3},
+		{"clientAuth required", tlsWithClientAuth(memcachedv1beta1.TLSClientAuthRequired), 3},
+		{"clientAuth none", tlsWithClientAuth(memcachedv1beta1.TLSClientAuthNone), 2},
+		{"clientAuth unset and enableClientCert false", &memcachedv1beta1.TLSSpec{
+			Enabled:              true,
+			CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecret},
+		}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := &memcachedv1beta1.Memcached{
+				ObjectMeta: metav1.ObjectMeta{Name: "tls-auth", Namespace: testDefaultNamespace},
+				Spec: memcachedv1beta1.MemcachedSpec{
+					Security: &memcachedv1beta1.SecuritySpec{TLS: tt.tls},
+				},
+			}
+
+			vol := buildTLSVolume(mc)
+			if vol == nil {
+				t.Fatal("expected non-nil Volume")
+				return
+			}
+			if len(vol.Secret.Items) != tt.wantItems {
+				t.Fatalf("expected %d Items entries, got %d: %v", tt.wantItems, len(vol.Secret.Items), vol.Secret.Items)
+			}
+			for _, item := range vol.Secret.Items {
+				if item.Key == testCACertKey && tt.wantItems == 2 {
+					t.Errorf("unexpected %s item without client certificate verification", testCACertKey)
+				}
+			}
+			if tt.wantItems == 3 && (vol.Secret.Items[2].Key != testCACertKey || vol.Secret.Items[2].Path != testCACertPath) {
+				t.Errorf("Items[2] = %+v, want %s -> %s", vol.Secret.Items[2], testCACertKey, testCACertPath)
+			}
+		})
+	}
+}
+
+func TestBuildTLSVolume_IssuerRefMountsCertificateSecret(t *testing.T) {
+	mc := &memcachedv1beta1.Memcached{
+		ObjectMeta: metav1.ObjectMeta{Name: "tls-issuer", Namespace: testDefaultNamespace},
+		Spec: memcachedv1beta1.MemcachedSpec{
+			Security: &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:   true,
+					IssuerRef: &memcachedv1beta1.TLSIssuerRef{Name: testIssuerName},
+				},
+			},
+		},
+	}
+
+	vol := buildTLSVolume(mc)
+
+	if vol == nil {
+		t.Fatal("expected non-nil Volume")
+		return
+	}
+	if vol.Secret.SecretName != "tls-issuer-tls" {
+		t.Errorf("SecretName = %q, want %q", vol.Secret.SecretName, "tls-issuer-tls")
+	}
+}
+
 func TestBuildMemcachedArgs_TLSWithSASL(t *testing.T) {
 	sasl := &memcachedv1beta1.SASLSpec{
 		Enabled: true,

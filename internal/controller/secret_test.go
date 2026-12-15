@@ -240,6 +240,76 @@ func TestFetchReferencedSecrets_TLSMissing(t *testing.T) {
 	}
 }
 
+// issuerMemcached returns a Memcached named testInstanceNameMC1 with TLS enabled and
+// spec.security.tls.issuerRef set, so its TLS Secret is "<name>-tls".
+func issuerMemcached() *memcachedv1beta1.Memcached {
+	return &memcachedv1beta1.Memcached{
+		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMC1, Namespace: testDefaultNamespace},
+		Spec: memcachedv1beta1.MemcachedSpec{
+			Security: &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:   true,
+					IssuerRef: &memcachedv1beta1.TLSIssuerRef{Name: testIssuerName},
+				},
+			},
+		},
+	}
+}
+
+func TestFetchReferencedSecrets_IssuerRefSecretMissing(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(testScheme()).Build()
+
+	found, missing, err := fetchReferencedSecrets(context.Background(), c, issuerMemcached())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(found) != 0 {
+		t.Errorf("expected no found secrets, got %d", len(found))
+	}
+	if len(missing) != 1 || missing[0] != testInstanceNameMC1+"-tls" {
+		t.Errorf("expected missing=[mc1-tls], got %v", missing)
+	}
+}
+
+func TestFetchReferencedSecrets_IssuerRefSecretFound(t *testing.T) {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMC1 + "-tls", Namespace: testDefaultNamespace},
+		Data:       map[string][]byte{testTLSCertKey: []byte("cert")},
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(secret).Build()
+
+	found, missing, err := fetchReferencedSecrets(context.Background(), c, issuerMemcached())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(found) != 1 || found[0].Name != testInstanceNameMC1+"-tls" {
+		t.Errorf("expected found=[mc1-tls], got %v", found)
+	}
+	if len(missing) != 0 {
+		t.Errorf("expected no missing secrets, got %v", missing)
+	}
+}
+
+func TestFetchReferencedSecrets_IssuerRefReadErrorIsReturned(t *testing.T) {
+	readErr := apierrors.NewServiceUnavailable("x")
+	c := interceptor.NewClient(newFakeClient(), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return readErr
+		},
+	})
+
+	found, missing, err := fetchReferencedSecrets(context.Background(), c, issuerMemcached())
+	if found != nil || missing != nil {
+		t.Errorf("expected nil found and missing, got %v and %v", found, missing)
+	}
+	if !errors.Is(err, readErr) {
+		t.Fatalf("expected an error wrapping %v, got %v", readErr, err)
+	}
+	if want := "fetching Secret default/mc1-tls: "; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("expected the message to start with %q, got %q", want, err.Error())
+	}
+}
+
 func TestFetchReferencedSecrets_NilSecuritySpec(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testScheme()).Build()
 
@@ -572,6 +642,31 @@ func TestMapSecretToMemcached_TLSRef(t *testing.T) {
 	}
 	if requests[0].Name != testInstanceNameMC1 || requests[0].Namespace != testDefaultNamespace {
 		t.Errorf("unexpected request: %v", requests[0])
+	}
+}
+
+func TestMapSecretToMemcached_IssuerRefSecret(t *testing.T) {
+	withIssuer := issuerMemcached()
+	withoutIssuer := issuerMemcached()
+	withoutIssuer.Name = testInstanceNameMyCache
+	withoutIssuer.Spec.Security.TLS.IssuerRef = nil
+	withoutIssuer.Spec.Security.TLS.CertificateSecretRef = corev1.LocalObjectReference{Name: testTLSSecretName}
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(withIssuer, withoutIssuer).Build()
+
+	mapFn := mapSecretToMemcached(c)
+
+	requests := mapFn(context.Background(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMC1 + "-tls", Namespace: testDefaultNamespace},
+	})
+	if len(requests) != 1 || requests[0].Name != testInstanceNameMC1 {
+		t.Errorf("expected one request for %s, got %v", testInstanceNameMC1, requests)
+	}
+
+	requests = mapFn(context.Background(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMyCache + "-tls", Namespace: testDefaultNamespace},
+	})
+	if len(requests) != 0 {
+		t.Errorf("expected no request for a Memcached without issuerRef, got %v", requests)
 	}
 }
 
