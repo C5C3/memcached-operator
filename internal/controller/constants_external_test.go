@@ -7,6 +7,7 @@ const (
 	testConditionTypeAvailable    = "Available"
 	testContainerNameMemcached    = "memcached"
 	testExtraArgModern            = "modern"
+	testIssuerName                = "ca"
 	testKindClusterRole           = "ClusterRole"
 	testLabelKeyAppInstance       = "app.kubernetes.io/instance"
 	testLabelKeyAppManagedBy      = "app.kubernetes.io/managed-by"

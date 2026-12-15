@@ -4,6 +4,7 @@ package v1beta1
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // --- Core validator lifecycle ---
@@ -1593,6 +1596,263 @@ func TestValidateAutoscaling_ErrorMessages(t *testing.T) {
 		}
 		if !strings.Contains(errMsg, "CPU utilization") {
 			t.Errorf("expected error to mention CPU utilization, got: %s", errMsg)
+		}
+	})
+}
+
+// --- spec.security.tls: issuerRef, clientAuth, and the image check ---
+
+// tlsCR returns a Memcached named testObjectName with spec.security.tls set to tls
+// and spec.image set to image, or left nil when image is "".
+func tlsCR(image string, tls *TLSSpec) *Memcached {
+	mc := &Memcached{
+		ObjectMeta: metav1.ObjectMeta{Name: testObjectName, Namespace: testNamespaceDefault},
+		Spec:       MemcachedSpec{Security: &SecuritySpec{TLS: tls}},
+	}
+	if image != "" {
+		mc.Spec.Image = &image
+	}
+	return mc
+}
+
+func clientAuthPtr(mode TLSClientAuth) *TLSClientAuth { return &mode }
+
+func TestValidateTLS(t *testing.T) {
+	secretRef := corev1.LocalObjectReference{Name: testTLSCertSecretName}
+	issuer := &TLSIssuerRef{Name: testIssuerName}
+	type wantErr struct {
+		field  string
+		typ    field.ErrorType
+		detail string
+	}
+	tests := []struct {
+		name string
+		mc   *Memcached
+		want []wantErr
+	}{
+		{name: "nil security", mc: &Memcached{}},
+		{name: "nil tls", mc: &Memcached{Spec: MemcachedSpec{Security: &SecuritySpec{}}}},
+		{name: "TLS disabled without either reference", mc: tlsCR("", &TLSSpec{})},
+		{name: "TLS enabled with certificateSecretRef", mc: tlsCR("", &TLSSpec{Enabled: true, CertificateSecretRef: secretRef})},
+		{name: "TLS enabled with issuerRef", mc: tlsCR("", &TLSSpec{Enabled: true, IssuerRef: issuer})},
+		{
+			name: "TLS enabled with neither reference",
+			mc:   tlsCR("", &TLSSpec{Enabled: true}),
+			want: []wantErr{{
+				"spec.security.tls.certificateSecretRef.name", field.ErrorTypeRequired,
+				"certificateSecretRef.name or issuerRef is required when TLS is enabled",
+			}},
+		},
+		{
+			name: "TLS enabled with both references",
+			mc:   tlsCR("", &TLSSpec{Enabled: true, CertificateSecretRef: secretRef, IssuerRef: issuer}),
+			want: []wantErr{{
+				"spec.security.tls.issuerRef", field.ErrorTypeInvalid,
+				"issuerRef and certificateSecretRef.name are mutually exclusive",
+			}},
+		},
+		{
+			name: "enableClientCert with clientAuth none",
+			mc: tlsCR("", &TLSSpec{
+				Enabled: true, CertificateSecretRef: secretRef,
+				EnableClientCert: true, ClientAuth: clientAuthPtr(TLSClientAuthNone),
+			}),
+			want: []wantErr{{
+				"spec.security.tls.clientAuth", field.ErrorTypeInvalid,
+				`clientAuth "none" contradicts enableClientCert: true; remove enableClientCert`,
+			}},
+		},
+		{
+			name: "enableClientCert with clientAuth optional and TLS disabled",
+			mc:   tlsCR("", &TLSSpec{EnableClientCert: true, ClientAuth: clientAuthPtr(TLSClientAuthOptional)}),
+			want: []wantErr{{
+				"spec.security.tls.clientAuth", field.ErrorTypeInvalid,
+				`clientAuth "optional" contradicts enableClientCert: true; remove enableClientCert`,
+			}},
+		},
+		{
+			name: "enableClientCert with clientAuth required",
+			mc: tlsCR("", &TLSSpec{
+				Enabled: true, CertificateSecretRef: secretRef,
+				EnableClientCert: true, ClientAuth: clientAuthPtr(TLSClientAuthRequired),
+			}),
+		},
+		{
+			name: "enableClientCert with clientAuth unset",
+			mc:   tlsCR("", &TLSSpec{Enabled: true, CertificateSecretRef: secretRef, EnableClientCert: true}),
+		},
+		{
+			name: "TLS enabled with an unsupported image",
+			mc:   tlsCR(testImageMemcachedNoTLS, &TLSSpec{Enabled: true, CertificateSecretRef: secretRef}),
+			want: []wantErr{{
+				"spec.image", field.ErrorTypeInvalid,
+				"TLS needs memcached 1.5.13 or later; the image tag names 1.4.39",
+			}},
+		},
+		{
+			name: "TLS disabled with an unsupported image",
+			mc:   tlsCR(testImageMemcachedNoTLS, &TLSSpec{CertificateSecretRef: secretRef}),
+		},
+		{
+			name: "TLS enabled with spec.image nil",
+			mc:   tlsCR("", &TLSSpec{Enabled: true, CertificateSecretRef: secretRef}),
+		},
+		{
+			name: "TLS enabled with an unknown image",
+			mc:   tlsCR(testImageMemcachedLatest, &TLSSpec{Enabled: true, CertificateSecretRef: secretRef}),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := validateTLS(tt.mc)
+			if len(errs) != len(tt.want) {
+				t.Fatalf("validateTLS() returned %d errors, want %d: %v", len(errs), len(tt.want), errs)
+			}
+			for i, want := range tt.want {
+				if errs[i].Field != want.field || errs[i].Type != want.typ || errs[i].Detail != want.detail {
+					t.Errorf("error %d = %s %s %q, want %s %s %q",
+						i, errs[i].Field, errs[i].Type, errs[i].Detail, want.field, want.typ, want.detail)
+				}
+			}
+		})
+	}
+}
+
+func TestTLSImageSupport(t *testing.T) {
+	const digest = "@sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+	tests := []struct {
+		image       string
+		wantVerdict tlsImageVerdict
+		wantVersion string
+	}{
+		{testImageMemcachedNoTLS, tlsImageUnsupported, "1.4.39"},
+		{"memcached:1.5.12", tlsImageUnsupported, "1.5.12"},
+		{"docker.io/library/memcached:1.5.12-alpine", tlsImageUnsupported, "1.5.12"},
+		{"memcached:1.5.13", tlsImageSupported, "1.5.13"},
+		{"memcached:1.6", tlsImageSupported, "1.6"},
+		{"memcached:1.6.45-alpine", tlsImageSupported, "1.6.45"},
+		{"registry:5000/mirror/memcached:v1.6.39", tlsImageSupported, "1.6.39"},
+		{"memcached:1.10.0", tlsImageSupported, "1.10.0"},
+		{"memcached:2.0", tlsImageSupported, "2.0"},
+		{"memcached:0.9", tlsImageUnsupported, "0.9"},
+		{testImageMemcachedNoTag, tlsImageUnknown, ""},
+		{testImageMemcachedLatest, tlsImageUnknown, ""},
+		{"memcached:1.5", tlsImageUnknown, "1.5"},
+		{"registry:5000/memcached", tlsImageUnknown, ""},
+		{testImageMemcachedNoTag + digest, tlsImageUnknown, ""},
+		{testImageMemcachedNoTLS + digest, tlsImageUnknown, ""},
+		{"registry.example/cache-build:0.3.1", tlsImageUnknown, ""},
+		{"", tlsImageUnknown, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.image, func(t *testing.T) {
+			verdict, version := tlsImageSupport(tt.image)
+			if verdict != tt.wantVerdict || version != tt.wantVersion {
+				t.Errorf("tlsImageSupport(%q) = %d, %q, want %d, %q", tt.image, verdict, version, tt.wantVerdict, tt.wantVersion)
+			}
+		})
+	}
+}
+
+func TestValidationWarnings(t *testing.T) {
+	secretRef := corev1.LocalObjectReference{Name: testTLSCertSecretName}
+	deprecation := "spec.security.tls.enableClientCert is deprecated; use clientAuth: required"
+	unknownImage := `spec.image "memcached:latest": cannot tell from the image reference whether memcached ` +
+		"supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls"
+	tests := []struct {
+		name string
+		mc   *Memcached
+		want admission.Warnings
+	}{
+		{name: "nil security", mc: &Memcached{}},
+		{name: "nil tls", mc: &Memcached{Spec: MemcachedSpec{Security: &SecuritySpec{}}}},
+		{name: "no enableClientCert", mc: tlsCR("", &TLSSpec{Enabled: true, CertificateSecretRef: secretRef})},
+		{
+			name: "enableClientCert",
+			mc:   tlsCR("", &TLSSpec{Enabled: true, CertificateSecretRef: secretRef, EnableClientCert: true}),
+			want: admission.Warnings{deprecation},
+		},
+		{
+			name: "TLS enabled with an unknown image",
+			mc:   tlsCR(testImageMemcachedLatest, &TLSSpec{Enabled: true, CertificateSecretRef: secretRef}),
+			want: admission.Warnings{unknownImage},
+		},
+		{
+			name: "TLS disabled with an unknown image",
+			mc:   tlsCR(testImageMemcachedLatest, &TLSSpec{CertificateSecretRef: secretRef}),
+		},
+		{
+			name: "TLS enabled with spec.image nil",
+			mc:   tlsCR("", &TLSSpec{Enabled: true, CertificateSecretRef: secretRef}),
+		},
+		{
+			name: "TLS enabled with an unsupported image is an error, not a warning",
+			mc:   tlsCR(testImageMemcachedNoTLS, &TLSSpec{Enabled: true, CertificateSecretRef: secretRef}),
+		},
+		{
+			name: "enableClientCert and an unknown image",
+			mc:   tlsCR(testImageMemcachedLatest, &TLSSpec{Enabled: true, CertificateSecretRef: secretRef, EnableClientCert: true}),
+			want: admission.Warnings{deprecation, unknownImage},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := validationWarnings(tt.mc); !slices.Equal(got, tt.want) {
+				t.Errorf("validationWarnings() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateCreateAndUpdate_ReturnTLSWarnings(t *testing.T) {
+	v := &MemcachedCustomValidator{}
+	unknown := tlsCR(testImageMemcachedLatest, &TLSSpec{
+		Enabled:              true,
+		CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSCertSecretName},
+	})
+
+	warnings, err := v.ValidateCreate(context.Background(), unknown)
+	if err != nil {
+		t.Fatalf("ValidateCreate() error = %v, want nil", err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot tell from the image reference") {
+		t.Errorf("ValidateCreate() warnings = %q, want the image warning", warnings)
+	}
+
+	warnings, err = v.ValidateUpdate(context.Background(), unknown, unknown)
+	if err != nil {
+		t.Fatalf("ValidateUpdate() error = %v, want nil", err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot tell from the image reference") {
+		t.Errorf("ValidateUpdate() warnings = %q, want the image warning", warnings)
+	}
+}
+
+func TestValidateCreate_TLSImage(t *testing.T) {
+	v := &MemcachedCustomValidator{}
+	secretRef := corev1.LocalObjectReference{Name: testTLSCertSecretName}
+
+	t.Run("unsupported image with TLS enabled is rejected at spec.image", func(t *testing.T) {
+		_, err := v.ValidateCreate(context.Background(), tlsCR(testImageMemcachedNoTLS, &TLSSpec{Enabled: true, CertificateSecretRef: secretRef}))
+		if err == nil {
+			t.Fatal("expected an error for TLS on memcached:1.4.39")
+		}
+		if !strings.Contains(err.Error(), "spec.image") || !strings.Contains(err.Error(), "1.5.13") {
+			t.Errorf("error = %q, want spec.image and 1.5.13", err.Error())
+		}
+	})
+
+	t.Run("unsupported image with TLS disabled is admitted without a warning", func(t *testing.T) {
+		warnings, err := v.ValidateCreate(context.Background(), tlsCR(testImageMemcachedNoTLS, &TLSSpec{CertificateSecretRef: secretRef}))
+		if err != nil || warnings != nil {
+			t.Errorf("ValidateCreate() = %q, %v, want no warning and no error", warnings, err)
+		}
+	})
+
+	t.Run("nil image with TLS enabled is admitted without a warning", func(t *testing.T) {
+		warnings, err := v.ValidateCreate(context.Background(), tlsCR("", &TLSSpec{Enabled: true, CertificateSecretRef: secretRef}))
+		if err != nil || warnings != nil {
+			t.Errorf("ValidateCreate() = %q, %v, want no warning and no error", warnings, err)
 		}
 	})
 }

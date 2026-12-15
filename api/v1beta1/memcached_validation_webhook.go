@@ -4,7 +4,10 @@ package v1beta1
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -33,13 +36,13 @@ var _ admission.Validator[*Memcached] = &MemcachedCustomValidator{}
 // ValidateCreate validates a Memcached resource on creation.
 func (v *MemcachedCustomValidator) ValidateCreate(_ context.Context, obj *Memcached) (admission.Warnings, error) {
 	memcachedlog.Info("validating create", "name", obj.GetName())
-	return nil, validateMemcached(obj)
+	return validationWarnings(obj), validateMemcached(obj)
 }
 
 // ValidateUpdate validates a Memcached resource on update.
 func (v *MemcachedCustomValidator) ValidateUpdate(_ context.Context, _ *Memcached, newObj *Memcached) (admission.Warnings, error) {
 	memcachedlog.Info("validating update", "name", newObj.GetName())
-	return nil, validateMemcached(newObj)
+	return validationWarnings(newObj), validateMemcached(newObj)
 }
 
 // ValidateDelete validates a Memcached resource on deletion (no-op).
@@ -54,6 +57,7 @@ func validateMemcached(mc *Memcached) error {
 		validatePDB(mc),
 		validateGracefulShutdown(mc),
 		validateSecuritySecretRefs(mc),
+		validateTLS(mc),
 		validateAutoscaling(mc),
 	)
 
@@ -116,10 +120,8 @@ func validatePDB(mc *Memcached) field.ErrorList {
 	return errs
 }
 
-// validateSecuritySecretRefs validates that secret references are provided when
-// security features are enabled:
-// - SASL enabled requires credentialsSecretRef.name.
-// - TLS enabled requires certificateSecretRef.name.
+// validateSecuritySecretRefs validates that the SASL secret reference is provided
+// when SASL is enabled. validateTLS covers the TLS secret reference.
 func validateSecuritySecretRefs(mc *Memcached) field.ErrorList {
 	var errs field.ErrorList
 
@@ -137,14 +139,170 @@ func validateSecuritySecretRefs(mc *Memcached) field.ErrorList {
 		))
 	}
 
-	if sec.TLS != nil && sec.TLS.Enabled && sec.TLS.CertificateSecretRef.Name == "" {
+	return errs
+}
+
+// tlsMinimumMemcachedVersion is the first memcached release that supports TLS.
+const tlsMinimumMemcachedVersion = "1.5.13"
+
+// validateTLS validates spec.security.tls:
+// - TLS enabled requires exactly one of certificateSecretRef.name and issuerRef.
+// - enableClientCert: true contradicts clientAuth none or optional, TLS enabled or not.
+// - TLS enabled rejects an image whose tag names memcached below 1.5.13.
+func validateTLS(mc *Memcached) field.ErrorList {
+	var errs field.ErrorList
+
+	if mc.Spec.Security == nil || mc.Spec.Security.TLS == nil {
+		return errs
+	}
+
+	tls := mc.Spec.Security.TLS
+	tlsPath := field.NewPath("spec", "security", "tls")
+	hasSecretRef := tls.CertificateSecretRef.Name != ""
+
+	if tls.Enabled && !hasSecretRef && tls.IssuerRef == nil {
 		errs = append(errs, field.Required(
-			secPath.Child("tls", "certificateSecretRef", "name"),
-			"certificateSecretRef.name is required when TLS is enabled",
+			tlsPath.Child("certificateSecretRef", "name"),
+			"certificateSecretRef.name or issuerRef is required when TLS is enabled",
 		))
 	}
 
+	if tls.Enabled && hasSecretRef && tls.IssuerRef != nil {
+		errs = append(errs, field.Invalid(
+			tlsPath.Child("issuerRef"),
+			tls.IssuerRef.Name,
+			"issuerRef and certificateSecretRef.name are mutually exclusive",
+		))
+	}
+
+	if tls.EnableClientCert && tls.ClientAuth != nil && *tls.ClientAuth != TLSClientAuthRequired {
+		errs = append(errs, field.Invalid(
+			tlsPath.Child("clientAuth"),
+			string(*tls.ClientAuth),
+			fmt.Sprintf("clientAuth %q contradicts enableClientCert: true; remove enableClientCert", *tls.ClientAuth),
+		))
+	}
+
+	if tls.Enabled {
+		image := memcachedImage(mc)
+		if verdict, version := tlsImageSupport(image); verdict == tlsImageUnsupported {
+			errs = append(errs, field.Invalid(
+				field.NewPath("spec", "image"),
+				image,
+				fmt.Sprintf("TLS needs memcached %s or later; the image tag names %s", tlsMinimumMemcachedVersion, version),
+			))
+		}
+	}
+
 	return errs
+}
+
+// validationWarnings returns the admission warnings for mc: the deprecation of
+// enableClientCert, and an image whose memcached version the reference does not tell
+// when TLS is enabled.
+func validationWarnings(mc *Memcached) admission.Warnings {
+	if mc.Spec.Security == nil || mc.Spec.Security.TLS == nil {
+		return nil
+	}
+
+	var warnings admission.Warnings
+	tls := mc.Spec.Security.TLS
+
+	if tls.EnableClientCert {
+		warnings = append(warnings, "spec.security.tls.enableClientCert is deprecated; use clientAuth: required")
+	}
+
+	if tls.Enabled {
+		image := memcachedImage(mc)
+		if verdict, _ := tlsImageSupport(image); verdict == tlsImageUnknown {
+			warnings = append(warnings, fmt.Sprintf(
+				"spec.image %q: cannot tell from the image reference whether memcached supports TLS; "+
+					"spec.security.tls needs memcached %s or later built with --enable-tls",
+				image, tlsMinimumMemcachedVersion,
+			))
+		}
+	}
+
+	return warnings
+}
+
+// memcachedImage returns spec.image, or DefaultImage when it is nil.
+func memcachedImage(mc *Memcached) string {
+	if mc.Spec.Image == nil {
+		return DefaultImage
+	}
+	return *mc.Spec.Image
+}
+
+// tlsImageVerdict says whether an image reference names a memcached version that
+// supports TLS.
+type tlsImageVerdict int
+
+const (
+	// tlsImageUnknown means the reference does not tell the memcached version.
+	tlsImageUnknown tlsImageVerdict = iota
+	// tlsImageSupported means the tag names memcached 1.5.13 or later.
+	tlsImageSupported
+	// tlsImageUnsupported means the tag names a memcached version below 1.5.13.
+	tlsImageUnsupported
+)
+
+// memcachedTagVersion matches a tag that starts with a memcached version, such as
+// "1.6", "1.6.45-alpine", or "v1.6.39".
+var memcachedTagVersion = regexp.MustCompile(`^v?(\d+)\.(\d+)(\.(\d+))?($|[-_+])`)
+
+// tlsImageSupport judges from image whether its memcached version supports TLS, and
+// returns the version its tag names when it can tell. The tag is judged only when the
+// repository name (the last path segment) is "memcached": a custom image versions
+// itself. The verdict is unknown for a digest reference, a reference without a tag,
+// a tag that does not start with a version, and "1.5" without a patch number.
+func tlsImageSupport(image string) (tlsImageVerdict, string) {
+	if strings.Contains(image, "@") {
+		return tlsImageUnknown, ""
+	}
+
+	// Split on the last "/" first, so a registry port is not taken for a tag.
+	lastSegment := image[strings.LastIndex(image, "/")+1:]
+	repository, tag, hasTag := strings.Cut(lastSegment, ":")
+	if !hasTag || repository != "memcached" {
+		return tlsImageUnknown, ""
+	}
+
+	match := memcachedTagVersion.FindStringSubmatch(tag)
+	if match == nil {
+		return tlsImageUnknown, ""
+	}
+	version := match[1] + "." + match[2] + match[3]
+
+	major, majorErr := strconv.Atoi(match[1])
+	minor, minorErr := strconv.Atoi(match[2])
+	if majorErr != nil || minorErr != nil {
+		return tlsImageUnknown, ""
+	}
+
+	switch {
+	case major != 1:
+		return verdictFor(major > 1), version
+	case minor != 5:
+		return verdictFor(minor > 5), version
+	case match[4] == "":
+		return tlsImageUnknown, version
+	}
+
+	patch, err := strconv.Atoi(match[4])
+	if err != nil {
+		return tlsImageUnknown, ""
+	}
+	return verdictFor(patch >= 13), version
+}
+
+// verdictFor returns tlsImageSupported when supported is true and
+// tlsImageUnsupported otherwise.
+func verdictFor(supported bool) tlsImageVerdict {
+	if supported {
+		return tlsImageSupported
+	}
+	return tlsImageUnsupported
 }
 
 // validateMemoryLimit validates that spec.resources.limits.memory is sufficient

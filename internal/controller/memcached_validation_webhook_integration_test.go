@@ -92,6 +92,60 @@ var _ = Describe("Webhook Validation via API Server", func() {
 		})
 	})
 
+	Context("rejects issuerRef together with certificateSecretRef", func() {
+		It("should reject a CR with TLS enabled and both references set", func() {
+			mc := validMemcached(uniqueName("val-tls-both"))
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:              true,
+					CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSCertSecretName},
+					IssuerRef:            &memcachedv1beta1.TLSIssuerRef{Name: testIssuerName},
+				},
+			}
+			err := k8sClient.Create(ctx, mc)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.security.tls.issuerRef"))
+			Expect(err.Error()).To(ContainSubstring("issuerRef and certificateSecretRef.name are mutually exclusive"))
+		})
+	})
+
+	Context("rejects clientAuth that contradicts enableClientCert", func() {
+		It("should reject a CR with enableClientCert: true and clientAuth: optional", func() {
+			mc := validMemcached(uniqueName("val-tls-auth"))
+			optional := memcachedv1beta1.TLSClientAuthOptional
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:              true,
+					CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSCertSecretName},
+					EnableClientCert:     true,
+					ClientAuth:           &optional,
+				},
+			}
+			err := k8sClient.Create(ctx, mc)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.security.tls.clientAuth"))
+			Expect(err.Error()).To(ContainSubstring(`clientAuth "optional" contradicts enableClientCert: true`))
+		})
+	})
+
+	Context("rejects TLS on a memcached image without TLS support", func() {
+		It("should reject a CR with TLS enabled on memcached:1.4.39", func() {
+			mc := validMemcached(uniqueName("val-tls-image"))
+			image := "memcached:1.4.39"
+			mc.Spec.Image = &image
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:              true,
+					CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSCertSecretName},
+				},
+			}
+			err := k8sClient.Create(ctx, mc)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.image"))
+			Expect(err.Error()).To(ContainSubstring("TLS needs memcached 1.5.13 or later"))
+		})
+	})
+
 	Context("rejects graceful shutdown timing violation", func() {
 		It("should reject a CR where terminationGracePeriodSeconds <= preStopDelaySeconds", func() {
 			mc := validMemcached(uniqueName("val-gs"))

@@ -122,7 +122,7 @@ func withTLSSpec(tls *TLSSpec) func(*Memcached) {
 }
 
 func TestMemcached_IsTLSIssuerEnabled(t *testing.T) {
-	issuer := &TLSIssuerRef{Name: "ca"}
+	issuer := &TLSIssuerRef{Name: testIssuerName}
 	tests := []struct {
 		name string
 		mc   *Memcached
@@ -153,7 +153,7 @@ func TestMemcached_TLSSecretName(t *testing.T) {
 		{"nil TLS", newTestMemcached(withSecurity()), ""},
 		{
 			"issuerRef set",
-			newTestMemcached(withTLSSpec(&TLSSpec{Enabled: true, IssuerRef: &TLSIssuerRef{Name: "ca"}})),
+			newTestMemcached(withTLSSpec(&TLSSpec{Enabled: true, IssuerRef: &TLSIssuerRef{Name: testIssuerName}})),
 			"test" + TLSSecretSuffix,
 		},
 		{
