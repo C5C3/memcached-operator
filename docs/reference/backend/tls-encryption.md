@@ -31,9 +31,14 @@ probes are TCP socket checks on 11211. They complete no TLS handshake and work
 with TLS on. The per-pod entries in `status.serverList` name port 11211 with
 and without TLS.
 
-Optionally, mutual TLS (mTLS) can be enabled via `enableClientCert: true`, which
-adds the `-o ssl_ca_cert` flag so Memcached verifies client certificates using
-the CA certificate from the same Secret.
+Optionally, mutual TLS (mTLS) can be enabled via `enableClientCert: true`. The
+operator then adds `-o ssl_ca_cert` and `-o ssl_verify_mode=2`, and memcached
+asks every client for a certificate during the TLS handshake. It refuses a
+client that presents no certificate, and one whose certificate the CA
+certificate (`ca.crt`) from the same Secret does not verify. Memcached accepts
+any certificate that `ca.crt` verifies and does not check the names in it. The
+probes present no certificate and are not affected: a TCP socket check ends
+before the handshake.
 
 The feature is opt-in — no TLS flags, volumes, or mounts are configured unless
 `spec.security.tls.enabled` is explicitly set to `true`.
@@ -118,15 +123,18 @@ func buildMemcachedArgs(
 When `tls` is non-nil and `tls.Enabled` is `true`, the following flags are
 appended to the args slice:
 
-| Flag | Value                                       | Description                                                |
-|------|---------------------------------------------|------------------------------------------------------------|
-| `-Z` | —                                           | Enables TLS in Memcached                                   |
-| `-o` | `ssl_chain_cert=/etc/memcached/tls/tls.crt` | Path to the TLS certificate chain                          |
-| `-o` | `ssl_key=/etc/memcached/tls/tls.key`        | Path to the TLS private key                                |
-| `-o` | `ssl_ca_cert=/etc/memcached/tls/ca.crt`     | Path to the CA cert (only when `enableClientCert` is true) |
+| Flag | Value                                       | Description                                                                                |
+|------|---------------------------------------------|--------------------------------------------------------------------------------------------|
+| `-Z` | —                                           | Enables TLS in Memcached                                                                   |
+| `-o` | `ssl_chain_cert=/etc/memcached/tls/tls.crt` | Path to the TLS certificate chain                                                          |
+| `-o` | `ssl_key=/etc/memcached/tls/tls.key`        | Path to the TLS private key                                                                |
+| `-o` | `ssl_ca_cert=/etc/memcached/tls/ca.crt`     | Path to the CA cert (only when `enableClientCert` is true)                                 |
+| `-o` | `ssl_verify_mode=2`                         | Require a client certificate that `ca.crt` verifies (only when `enableClientCert` is true) |
 
 TLS flags are appended after SASL flags (`-Y`) when both are enabled, ensuring
-both features coexist.
+both features coexist. `spec.memcached.extraArgs` follow the TLS flags.
+Memcached uses the last value of a repeated option, so an
+`-o ssl_verify_mode=<n>` in `extraArgs` replaces the operator's value.
 
 ---
 
@@ -134,11 +142,11 @@ both features coexist.
 
 In `constructStatefulSet`, TLS configuration is applied as follows:
 
-| CR Field                                 | StatefulSet Field                                                       |
-|------------------------------------------|-------------------------------------------------------------------------|
-| `spec.security.tls.enabled`              | Container args include `-Z`, `-o ssl_chain_cert`, `-o ssl_key`          |
-| `spec.security.tls.certificateSecretRef` | `spec.template.spec.volumes[]` — Secret volume named `tls-certificates` |
-| `spec.security.tls.enableClientCert`     | Container args include `-o ssl_ca_cert`; volume includes `ca.crt` item  |
+| CR Field                                 | StatefulSet Field                                                                                 |
+|------------------------------------------|---------------------------------------------------------------------------------------------------|
+| `spec.security.tls.enabled`              | Container args include `-Z`, `-o ssl_chain_cert`, `-o ssl_key`                                    |
+| `spec.security.tls.certificateSecretRef` | `spec.template.spec.volumes[]` — Secret volume named `tls-certificates`                           |
+| `spec.security.tls.enableClientCert`     | Container args include `-o ssl_ca_cert` and `-o ssl_verify_mode=2`; volume includes `ca.crt` item |
 
 Container ports, with and without TLS:
 
@@ -251,8 +259,8 @@ spec:
       enableClientCert: true
 ```
 
-Adds `-o ssl_ca_cert=/etc/memcached/tls/ca.crt` to container args and includes
-`ca.crt` in the Secret volume items:
+Adds `-o ssl_ca_cert=/etc/memcached/tls/ca.crt` and `-o ssl_verify_mode=2` to
+container args and includes `ca.crt` in the Secret volume items:
 
 ```yaml
 volumes:
@@ -310,17 +318,19 @@ Service has only the `memcached` port (11211/TCP).
 
 ## Runtime Behavior
 
-| Action                                         | Result                                                        |
-|------------------------------------------------|---------------------------------------------------------------|
-| Enable TLS (`enabled: true`)                   | `-Z` and `ssl_*` args added; TLS volume and mount added       |
-| Plaintext client connects to a TLS-enabled pod | Connection reset                                              |
-| Set `enableClientCert: true`                   | `-o ssl_ca_cert` arg added; `ca.crt` included in volume items |
-| Change `certificateSecretRef`                  | StatefulSet updated with new Secret reference                 |
-| Disable TLS (`enabled: false`)                 | All TLS args, volume, and mount removed from StatefulSet      |
-| Remove `spec.security.tls`                     | Same as disabled — all TLS artifacts removed                  |
-| Enable TLS + SASL                              | Both feature sets coexist: separate volumes, mounts, and args |
-| Reconcile twice with same spec                 | No StatefulSet or Service update (idempotent)                 |
-| External drift (manual removal)                | Corrected on next reconciliation cycle                        |
+| Action                                                                       | Result                                                                                    |
+|------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
+| Enable TLS (`enabled: true`)                                                 | `-Z` and `ssl_*` args added; TLS volume and mount added                                   |
+| Plaintext client connects to a TLS-enabled pod                               | Connection reset                                                                          |
+| Client without a certificate connects to a pod with `enableClientCert: true` | Refused with the TLS alert `certificate required` (`handshake failure` under TLS 1.2)     |
+| Client with a certificate that `ca.crt` does not verify connects             | Refused with the TLS alert `unknown ca`                                                   |
+| Set `enableClientCert: true`                                                 | `-o ssl_ca_cert` and `-o ssl_verify_mode=2` args added; `ca.crt` included in volume items |
+| Change `certificateSecretRef`                                                | StatefulSet updated with new Secret reference                                             |
+| Disable TLS (`enabled: false`)                                               | All TLS args, volume, and mount removed from StatefulSet                                  |
+| Remove `spec.security.tls`                                                   | Same as disabled — all TLS artifacts removed                                              |
+| Enable TLS + SASL                                                            | Both feature sets coexist: separate volumes, mounts, and args                             |
+| Reconcile twice with same spec                                               | No StatefulSet or Service update (idempotent)                                             |
+| External drift (manual removal)                                              | Corrected on next reconciliation cycle                                                    |
 
 Each change to the pod template makes the StatefulSet replace its pods one at a
 time with a rolling update.
