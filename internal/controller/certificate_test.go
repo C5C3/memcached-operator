@@ -29,6 +29,9 @@ const testCertificateName = testInstanceNameCache + "-tls"
 // testCertificatesResource is the group and resource of cert-manager Certificates.
 var testCertificatesResource = schema.GroupResource{Group: testCertManagerGroup, Resource: "certificates"}
 
+// testServerCertificateUsages are the usages of a Certificate that only serves TLS.
+var testServerCertificateUsages = []string{"digital signature", "key encipherment", "server auth"}
+
 // errRESTMapper is a RESTMapper whose RESTMapping returns err.
 type errRESTMapper struct {
 	meta.RESTMapper
@@ -185,9 +188,8 @@ func TestConstructCertificate_DefaultsKindAndGroup(t *testing.T) {
 	if got := nestedStringSlice(t, cert, "spec", "dnsNames"); !slices.Equal(got, certificateDNSNames(mc.Name, mc.Namespace)) {
 		t.Errorf("spec.dnsNames = %v, want %v", got, certificateDNSNames(mc.Name, mc.Namespace))
 	}
-	wantUsages := []string{"digital signature", "key encipherment", "server auth"}
-	if got := nestedStringSlice(t, cert, "spec", "usages"); !slices.Equal(got, wantUsages) {
-		t.Errorf("spec.usages = %v, want %v", got, wantUsages)
+	if got := nestedStringSlice(t, cert, "spec", "usages"); !slices.Equal(got, testServerCertificateUsages) {
+		t.Errorf("spec.usages = %v, want %v", got, testServerCertificateUsages)
 	}
 }
 
@@ -233,14 +235,76 @@ func TestConstructCertificate_KeepsFieldsItDoesNotSet(t *testing.T) {
 	}
 }
 
-func TestConstructCertificate_SpecNotAMap(t *testing.T) {
+// monitoredCertificateMemcached returns a Memcached with an issuerRef, monitoring set to
+// monitoring, and clientAuth set to mode.
+func monitoredCertificateMemcached(monitoring bool, mode memcachedv1beta1.TLSClientAuth) *memcachedv1beta1.Memcached {
 	mc := certificateMemcached(&memcachedv1beta1.TLSIssuerRef{Name: testIssuerName})
-	cert := newCertificate(mc)
-	cert.Object["spec"] = "not a map"
+	mc.Spec.Monitoring = &memcachedv1beta1.MonitoringSpec{Enabled: monitoring}
+	mc.Spec.Security.TLS.ClientAuth = &mode
+	return mc
+}
 
-	err := constructCertificate(mc, cert)
-	if err == nil || !strings.HasPrefix(err.Error(), "setting the Certificate spec: ") {
-		t.Fatalf("expected a %q error, got %v", "setting the Certificate spec: ", err)
+func TestConstructCertificate_Usages(t *testing.T) {
+	serverAndClient := []string{"digital signature", "key encipherment", "server auth", "client auth"}
+	enableClientCert := monitoredCertificateMemcached(true, memcachedv1beta1.TLSClientAuthRequired)
+	enableClientCert.Spec.Security.TLS.ClientAuth = nil
+	enableClientCert.Spec.Security.TLS.EnableClientCert = true
+	monitoringNil := monitoredCertificateMemcached(true, memcachedv1beta1.TLSClientAuthRequired)
+	monitoringNil.Spec.Monitoring = nil
+	clientAuthUnset := monitoredCertificateMemcached(true, memcachedv1beta1.TLSClientAuthRequired)
+	clientAuthUnset.Spec.Security.TLS.ClientAuth = nil
+
+	// The cases share the package variable certificateUsages, so a case without
+	// "client auth" that follows one with it fails when the variable was modified.
+	tests := []struct {
+		name string
+		mc   *memcachedv1beta1.Memcached
+		want []string
+	}{
+		{"monitoring and clientAuth required", monitoredCertificateMemcached(true, memcachedv1beta1.TLSClientAuthRequired), serverAndClient},
+		{"clientAuth required with monitoring disabled", monitoredCertificateMemcached(false, memcachedv1beta1.TLSClientAuthRequired), testServerCertificateUsages},
+		{"clientAuth required with monitoring nil", monitoringNil, testServerCertificateUsages},
+		{"monitoring and enableClientCert", enableClientCert, serverAndClient},
+		{"monitoring and clientAuth unset", clientAuthUnset, testServerCertificateUsages},
+		{"monitoring and clientAuth optional", monitoredCertificateMemcached(true, memcachedv1beta1.TLSClientAuthOptional), testServerCertificateUsages},
+		{"monitoring and clientAuth none", monitoredCertificateMemcached(true, memcachedv1beta1.TLSClientAuthNone), testServerCertificateUsages},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cert := newCertificate(tt.mc)
+
+			if err := constructCertificate(tt.mc, cert); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if got := nestedStringSlice(t, cert, "spec", "usages"); !slices.Equal(got, tt.want) {
+				t.Errorf("spec.usages = %v, want %v", got, tt.want)
+			}
+			if !slices.Equal(certificateUsages, testServerCertificateUsages) {
+				t.Errorf("certificateUsages = %v, want %v", certificateUsages, testServerCertificateUsages)
+			}
+		})
+	}
+}
+
+func TestConstructCertificate_SpecNotAMap(t *testing.T) {
+	tests := []struct {
+		name string
+		mc   *memcachedv1beta1.Memcached
+	}{
+		{"server certificate", certificateMemcached(&memcachedv1beta1.TLSIssuerRef{Name: testIssuerName})},
+		{"server and client certificate", monitoredCertificateMemcached(true, memcachedv1beta1.TLSClientAuthRequired)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cert := newCertificate(tt.mc)
+			cert.Object["spec"] = "not a map"
+
+			err := constructCertificate(tt.mc, cert)
+			if err == nil || !strings.HasPrefix(err.Error(), "setting the Certificate spec: ") {
+				t.Fatalf("expected a %q error, got %v", "setting the Certificate spec: ", err)
+			}
+		})
 	}
 }
 

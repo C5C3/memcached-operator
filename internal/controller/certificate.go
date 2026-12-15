@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,7 +28,8 @@ const certificateKind = "Certificate"
 // cert-manager's Go types.
 var certificateGVK = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: certificateKind}
 
-// certificateUsages are the key usages of the server certificate the operator requests.
+// certificateUsages are the key usages of every server certificate the operator requests.
+// constructCertificate adds "client auth" when the exporter presents that certificate.
 var certificateUsages = []string{"digital signature", "key encipherment", "server auth"}
 
 // certManagerAvailable reports whether mapper knows the cert-manager Certificate kind.
@@ -60,7 +62,9 @@ func certificateDNSNames(name, namespace string) []string {
 // constructCertificate sets the desired state of the Certificate for mc on cert: the
 // labels, and spec.secretName, spec.dnsNames, spec.issuerRef, and spec.usages. It sets
 // those fields one by one, so fields it does not set, such as spec.duration, survive.
-// An empty issuerRef kind or group becomes Issuer or cert-manager.io.
+// An empty issuerRef kind or group becomes Issuer or cert-manager.io. spec.usages also
+// holds "client auth" when ExporterNeedsClientCert is true, because memcached refuses a
+// client certificate without it.
 func constructCertificate(mc *memcachedv1beta1.Memcached, cert *unstructured.Unstructured) error {
 	issuerRef := mc.Spec.Security.TLS.IssuerRef
 	kind := issuerRef.Kind
@@ -72,6 +76,11 @@ func constructCertificate(mc *memcachedv1beta1.Memcached, cert *unstructured.Uns
 		group = memcachedv1beta1.DefaultIssuerGroup
 	}
 
+	usages := certificateUsages
+	if mc.ExporterNeedsClientCert() {
+		usages = slices.Concat(certificateUsages, []string{"client auth"})
+	}
+
 	cert.SetLabels(labelsForMemcached(mc.Name))
 	if err := errors.Join(
 		unstructured.SetNestedField(cert.Object, mc.TLSSecretName(), "spec", "secretName"),
@@ -79,7 +88,7 @@ func constructCertificate(mc *memcachedv1beta1.Memcached, cert *unstructured.Uns
 		unstructured.SetNestedField(cert.Object, issuerRef.Name, "spec", "issuerRef", "name"),
 		unstructured.SetNestedField(cert.Object, kind, "spec", "issuerRef", "kind"),
 		unstructured.SetNestedField(cert.Object, group, "spec", "issuerRef", "group"),
-		unstructured.SetNestedStringSlice(cert.Object, certificateUsages, "spec", "usages"),
+		unstructured.SetNestedStringSlice(cert.Object, usages, "spec", "usages"),
 	); err != nil {
 		return fmt.Errorf("setting the Certificate spec: %w", err)
 	}
