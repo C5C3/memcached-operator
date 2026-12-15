@@ -29,7 +29,10 @@ sharing the envtest bootstrap from `suite_test.go`.
 The test suite configures a real API server with:
 
 - **CRD installation** from `config/crd/bases` and `config/crd/thirdparty`
-  (includes Prometheus Operator CRDs for ServiceMonitor)
+  (the Prometheus Operator ServiceMonitor CRD, and the cert-manager v1.16.1
+  Certificate CRD in `cert-manager.io_certificates.yaml`, so that
+  `SetupWithManager` finds the Certificate API and the Certificate specs run
+  against the API the end-to-end job installs)
 - **Webhook server** from `config/webhook` (defaulting and validation webhooks
   are active during all tests)
 - **Controller manager** started in a background goroutine (enables garbage

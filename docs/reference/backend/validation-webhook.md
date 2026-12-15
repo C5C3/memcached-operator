@@ -33,9 +33,10 @@ Operations: `create`, `update`
 
 ## Validation Rules
 
-The webhook enforces six categories of validation rules. All rules are
+The webhook enforces seven categories of validation rules. All rules are
 evaluated on every request, and errors are aggregated into a single
-`StatusError` response.
+`StatusError` response. Some admitted CRs also get warnings (see
+[Warnings](#warnings)).
 
 ### Memory Limit Sufficiency (REQ-001)
 
@@ -86,24 +87,78 @@ spec.highAvailability.podDisruptionBudget.minAvailable: Invalid value: 3:
 
 ### Security Secret References (REQ-004, REQ-005)
 
-Validates that secret references are provided when security features are
-enabled, preventing runtime failures from missing secrets.
+Validates that the SASL secret reference is provided when SASL is enabled,
+preventing runtime failures from a missing secret. `validateSecuritySecretRefs`
+covers SASL only; the TLS certificate source is checked by `validateTLS` (see
+[TLS Configuration](#tls-configuration)).
 
 | Field                                          | Constraint                                           |
 |------------------------------------------------|------------------------------------------------------|
 | `spec.security.sasl.credentialsSecretRef.name` | Required when `spec.security.sasl.enabled` is `true` |
-| `spec.security.tls.certificateSecretRef.name`  | Required when `spec.security.tls.enabled` is `true`  |
 
 **Skip condition**: Validation is skipped when `spec.security` is nil, or when
-the respective SASL/TLS section is nil or not enabled.
+`spec.security.sasl` is nil or not enabled.
 
-**Error examples**:
+**Error example**:
 ```text
 spec.security.sasl.credentialsSecretRef.name: Required value:
   credentialsSecretRef.name is required when SASL is enabled
+```
 
+### TLS Configuration
+
+`validateTLS` checks `spec.security.tls`: the certificate source, the client
+authentication settings, and whether the memcached image supports TLS.
+
+| Field                                         | Constraint                                                                                       |
+|-----------------------------------------------|--------------------------------------------------------------------------------------------------|
+| `spec.security.tls.certificateSecretRef.name` | With TLS enabled, required when `issuerRef` is nil                                               |
+| `spec.security.tls.issuerRef`                 | With TLS enabled, must not be set together with `certificateSecretRef.name` (mutually exclusive) |
+| `spec.security.tls.clientAuth`                | When `enableClientCert` is `true`, must be unset or `required`; checked also with TLS disabled   |
+| `spec.image`                                  | With TLS enabled, the tag must not name a memcached version below 1.5.13                         |
+
+**Skip condition**: Validation is skipped when `spec.security` or
+`spec.security.tls` is nil. Apart from the `clientAuth` rule, every rule is
+skipped when `spec.security.tls.enabled` is `false`.
+
+The CRD schema adds its own checks before the webhook runs: `clientAuth` must
+be `none`, `optional`, or `required`, and `issuerRef.name` must be non-empty.
+
+**Image check**: the image is `spec.image`, or `DefaultImage` (`memcached:1.6`)
+when it is nil. `tlsImageSupport` returns one of three verdicts:
+
+1. A reference with a digest (`@`) is unknown.
+2. The reference is split at its last `/`, so that a registry port such as
+   `registry:5000/memcached` is not taken for a tag. The last segment is split
+   at `:` into repository name and tag. A segment without a tag, or with a
+   repository name other than `memcached`, is unknown: a custom image versions
+   itself, not memcached.
+3. A tag that does not match `^v?(\d+)\.(\d+)(\.(\d+))?($|[-_+])` is unknown.
+4. Below `1.5` is unsupported, `1.5.x` with `x < 13` is unsupported, `1.5`
+   without a patch number is unknown, and everything else is supported.
+
+| Image Reference                                                                                                                                | Verdict     | With TLS Enabled                     |
+|------------------------------------------------------------------------------------------------------------------------------------------------|-------------|--------------------------------------|
+| `memcached:1.4.39`, `memcached:1.5.12`, `docker.io/library/memcached:1.5.12-alpine`                                                            | Unsupported | Rejected at `spec.image`             |
+| `memcached:1.5.13`, `memcached:1.6`, `memcached:1.6.45-alpine`, `registry:5000/mirror/memcached:v1.6.39`                                       | Supported   | Admitted                             |
+| `memcached`, `memcached:latest`, `memcached:1.5`, `registry:5000/memcached`, `memcached@sha256:<digest>`, `registry.example/cache-build:0.3.1` | Unknown     | Admitted with a [warning](#warnings) |
+
+The check reads the tag only. Whether memcached was built with
+`--enable-tls` is not checked.
+
+**Error examples**:
+```text
 spec.security.tls.certificateSecretRef.name: Required value:
-  certificateSecretRef.name is required when TLS is enabled
+  certificateSecretRef.name or issuerRef is required when TLS is enabled
+
+spec.security.tls.issuerRef: Invalid value: "my-issuer":
+  issuerRef and certificateSecretRef.name are mutually exclusive
+
+spec.security.tls.clientAuth: Invalid value: "optional":
+  clientAuth "optional" contradicts enableClientCert: true; remove enableClientCert
+
+spec.image: Invalid value: "memcached:1.4.39":
+  TLS needs memcached 1.5.13 or later; the image tag names 1.4.39
 ```
 
 ### Graceful Shutdown Timing (REQ-006)
@@ -155,6 +210,21 @@ spec.resources.requests.cpu: Required value:
 
 `DELETE` operations are always allowed. `ValidateDelete` returns nil without
 performing any checks.
+
+### Warnings
+
+`ValidateCreate` and `ValidateUpdate` return the warnings from
+`validationWarnings` together with the validation result. The API server
+passes them to the client, and `kubectl` prints each as `Warning: <text>`.
+
+| Condition                                      | Warning                                                                                                                                                                |
+|------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `spec.security.tls.enableClientCert` is `true` | `spec.security.tls.enableClientCert is deprecated; use clientAuth: required`                                                                                           |
+| TLS enabled and the image check is unknown     | `spec.image "<image>": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls` |
+
+`validationWarnings` returns no warning when `spec.security` or
+`spec.security.tls` is nil. The deprecation warning comes first when both
+apply.
 
 ---
 
@@ -224,7 +294,81 @@ spec:
       # Missing certificateSecretRef.name
 ```
 
-**Error**: `spec.security.tls.certificateSecretRef.name: Required value: certificateSecretRef.name is required when TLS is enabled`
+**Error**: `spec.security.tls.certificateSecretRef.name: Required value: certificateSecretRef.name or issuerRef is required when TLS is enabled`
+
+### Rejected: Both issuerRef and certificateSecretRef
+
+```yaml
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: my-cache
+spec:
+  security:
+    tls:
+      enabled: true
+      certificateSecretRef:
+        name: my-cache-certs
+      issuerRef:          # Mutually exclusive with certificateSecretRef.name
+        name: my-issuer
+```
+
+**Error**: `spec.security.tls.issuerRef: Invalid value: "my-issuer": issuerRef and certificateSecretRef.name are mutually exclusive`
+
+### Rejected: clientAuth Contradicts enableClientCert
+
+```yaml
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: my-cache
+spec:
+  security:
+    tls:
+      enabled: true
+      certificateSecretRef:
+        name: my-cache-certs
+      enableClientCert: true
+      clientAuth: optional   # enableClientCert: true means required
+```
+
+**Error**: `spec.security.tls.clientAuth: Invalid value: "optional": clientAuth "optional" contradicts enableClientCert: true; remove enableClientCert`
+
+### Rejected: TLS on a Memcached Image Without TLS Support
+
+```yaml
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: my-cache
+spec:
+  image: memcached:1.4.39   # TLS needs 1.5.13 or later
+  security:
+    tls:
+      enabled: true
+      certificateSecretRef:
+        name: my-cache-certs
+```
+
+**Error**: `spec.image: Invalid value: "memcached:1.4.39": TLS needs memcached 1.5.13 or later; the image tag names 1.4.39`
+
+### Accepted With a Warning: Image Without a Version Tag
+
+```yaml
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: my-cache
+spec:
+  image: memcached:latest   # The tag names no version
+  security:
+    tls:
+      enabled: true
+      issuerRef:
+        name: my-issuer
+```
+
+**Warning**: `spec.image "memcached:latest": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls`
 
 ### Rejected: Graceful Shutdown Timing
 
@@ -377,15 +521,17 @@ sections — all nil-guarded validations are skipped.
 
 ## Runtime Behavior
 
-| Action                        | Result                                                            |
-|-------------------------------|-------------------------------------------------------------------|
-| Create CR with invalid fields | Rejected with 403/422 and all field errors listed                 |
-| Create valid CR               | Accepted without modification                                     |
-| Update CR to invalid config   | Rejected with field errors                                        |
-| Update CR to valid config     | Accepted                                                          |
-| Delete CR                     | Always accepted (no validation on delete)                         |
-| Webhook unavailable           | Request rejected (failurePolicy=Fail)                             |
-| Minimal CR (empty spec)       | Accepted — defaulting webhook fills fields before validation runs |
+| Action                                                                                                              | Result                                                                 |
+|---------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------|
+| Create CR with invalid fields                                                                                       | Rejected with 403/422 and all field errors listed                      |
+| Create valid CR                                                                                                     | Accepted without modification                                          |
+| Create or update CR that sets `enableClientCert`, or enables TLS on an image whose memcached version cannot be read | Accepted; the response carries the warnings                            |
+| Update CR to invalid config                                                                                         | Rejected with field errors                                             |
+| Update CR to valid config                                                                                           | Accepted                                                               |
+| Update a stored CR that a newer rule rejects, such as TLS on `memcached:1.4.39`                                     | Rejected: the update is validated in full, not only the changed fields |
+| Delete CR                                                                                                           | Always accepted (no validation on delete)                              |
+| Webhook unavailable                                                                                                 | Request rejected (failurePolicy=Fail)                                  |
+| Minimal CR (empty spec)                                                                                             | Accepted — defaulting webhook fills fields before validation runs      |
 
 ---
 
@@ -403,20 +549,27 @@ func (v *MemcachedCustomValidator) ValidateUpdate(ctx context.Context, oldObj *M
 func (v *MemcachedCustomValidator) ValidateDelete(ctx context.Context, obj *Memcached) (admission.Warnings, error)
 ```
 
-Both `ValidateCreate` and `ValidateUpdate` delegate to `validateMemcached`,
-which aggregates errors from four internal functions:
+Both `ValidateCreate` and `ValidateUpdate` return `validationWarnings(obj)`
+and delegate the errors to `validateMemcached`, which aggregates errors from
+six internal functions. `ValidateUpdate` validates the new object and ignores
+the old one.
 
 ```go
 func validateMemcached(mc *Memcached) error {
-    var allErrs field.ErrorList
-    allErrs = append(allErrs, validateMemoryLimit(mc)...)
-    allErrs = append(allErrs, validatePDB(mc)...)
-    allErrs = append(allErrs, validateGracefulShutdown(mc)...)
-    allErrs = append(allErrs, validateSecuritySecretRefs(mc)...)
-    allErrs = append(allErrs, validateAutoscaling(mc)...)
+    allErrs := slices.Concat(
+        validateMemoryLimit(mc),
+        validatePDB(mc),
+        validateGracefulShutdown(mc),
+        validateSecuritySecretRefs(mc),
+        validateTLS(mc),
+        validateAutoscaling(mc),
+    )
     // ...
 }
 ```
+
+`validateTLS` calls `tlsImageSupport` for the image verdict, and
+`validationWarnings` calls it for the unknown verdict.
 
 Errors are wrapped with `apierrors.NewInvalid()` to produce a properly
 formatted Kubernetes `StatusError` with structured field paths.

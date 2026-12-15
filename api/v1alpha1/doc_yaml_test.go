@@ -182,9 +182,9 @@ func TestDocumentationYAMLBlockCount(t *testing.T) {
 
 	// As of the current documentation, we expect:
 	// - 7 complete CR examples
-	// - 1 partial mTLS snippet (showing just the tls: section)
-	// Total: 8 YAML blocks
-	expectedTotal := 8
+	// - 2 partial TLS snippets (the tls: section with clientAuth, and with issuerRef)
+	// Total: 9 YAML blocks
+	expectedTotal := 9
 
 	if len(allBlocks) != expectedTotal {
 		t.Errorf("expected %d total YAML blocks, found %d", expectedTotal, len(allBlocks))
@@ -203,24 +203,25 @@ func TestDocumentationPartialYAMLSnippets(t *testing.T) {
 	// Partial snippets are YAML blocks without apiVersion
 	partialCount := len(allBlocks) - len(crBlocks)
 
-	// We expect 1 partial snippet (the mTLS tls: section)
-	expectedPartialCount := 1
+	// We expect 2 partial snippets (the tls: section with clientAuth, and with issuerRef)
+	expectedPartialCount := 2
 	if partialCount != expectedPartialCount {
 		t.Errorf("expected %d partial YAML snippets, found %d", expectedPartialCount, partialCount)
 	}
 
-	// Verify the partial snippet contains TLS configuration
-	for _, block := range allBlocks {
-		if !strings.Contains(block, "apiVersion:") {
-			// This is a partial snippet
-			if strings.Contains(block, "tls:") && strings.Contains(block, "enableClientCert:") {
-				// Found the expected mTLS snippet
-				return
+	// Verify each partial snippet shows its TLS configuration
+	for _, field := range []string{"clientAuth:", "issuerRef:"} {
+		found := false
+		for _, block := range allBlocks {
+			if !strings.Contains(block, "apiVersion:") && strings.Contains(block, "tls:") && strings.Contains(block, field) {
+				found = true
+				break
 			}
 		}
+		if !found {
+			t.Errorf("expected to find a partial TLS YAML snippet with 'tls:' and %q fields", field)
+		}
 	}
-
-	t.Error("expected to find partial mTLS YAML snippet with 'tls:' and 'enableClientCert:' fields")
 }
 
 // TestDocumentationNoBashOrIniBlocks verifies that the YAML extraction only

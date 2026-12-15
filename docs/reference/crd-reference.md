@@ -156,13 +156,40 @@ Complete field reference for the `Memcached` Custom Resource Definition.
 
 ## TLSSpec
 
-`TLSSpec` defines TLS encryption configuration. When enabled, the operator mounts the certificate Secret and configures memcached with TLS flags (`--enable-ssl`, `--ssl-cert`, `--ssl-key`, `--ssl-ca-cert`).
+`TLSSpec` defines TLS encryption configuration. When enabled, the operator mounts the certificate Secret and starts memcached with `-Z`, `-o ssl_chain_cert`, and `-o ssl_key`, and for client authentication also `-o ssl_ca_cert` and `-o ssl_verify_mode`.
+The certificate comes from a Secret named in `certificateSecretRef`, or from a cert-manager Certificate the operator reconciles for `issuerRef`. See [TLS Encryption](backend/tls-encryption.md).
 
-| Field                  | Type                                                                                                                     | Default | Validation | Description                                                                                                                                                                                                    |
-|------------------------|--------------------------------------------------------------------------------------------------------------------------|---------|------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `enabled`              | `bool`                                                                                                                   | `false` | --         | Controls whether TLS encryption is active                                                                                                                                                                      |
-| `certificateSecretRef` | [`LocalObjectReference`](https://kubernetes.io/docs/reference/kubernetes-api/common-definitions/local-object-reference/) | --      | --         | Reference to the Secret containing TLS certificates. The Secret must contain `tls.crt`, `tls.key`, and optionally `ca.crt` keys.                                                                               |
-| `enableClientCert`     | `bool`                                                                                                                   | `false` | --         | Controls whether mutual TLS (mTLS) is required. When `true`, Memcached requires clients to present a valid TLS certificate. The CA certificate (`ca.crt`) in the Secret is used to verify client certificates. |
+| Field                  | Type                                                                                                                     | Default | Validation                           | Description                                                                                                                                                                                   |
+|------------------------|--------------------------------------------------------------------------------------------------------------------------|---------|--------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `enabled`              | `bool`                                                                                                                   | `false` | --                                   | Controls whether TLS encryption is active                                                                                                                                                     |
+| `certificateSecretRef` | [`LocalObjectReference`](https://kubernetes.io/docs/reference/kubernetes-api/common-definitions/local-object-reference/) | --      | --                                   | Secret with `tls.crt`, `tls.key`, and, for `clientAuth` `optional` or `required`, `ca.crt`. Mutually exclusive with `issuerRef`.                                                              |
+| `issuerRef`            | [`*TLSIssuerRef`](#tlsissuerref)                                                                                         | --      | --                                   | cert-manager issuer for the server certificate. The operator reconciles the Certificate `<name>-tls`; the pods mount its Secret `<name>-tls`. Mutually exclusive with `certificateSecretRef`. |
+| `clientAuth`           | `*TLSClientAuth`                                                                                                         | --      | enum: `none`, `optional`, `required` | How Memcached treats client certificates (see [modes](#client-authentication-modes)). Unset means `required` when `enableClientCert` is `true`, and `none` otherwise.                         |
+| `enableClientCert`     | `bool`                                                                                                                   | `false` | --                                   | **Deprecated**: use `clientAuth: required`. With `clientAuth` unset, `true` means `required`. Rejected together with `clientAuth` `none` or `optional`.                                       |
+
+`issuerRef` needs cert-manager. The operator looks for the `cert-manager.io/v1` Certificate API when it starts; without it, the CR reports `Degraded` with reason `CertManagerNotAvailable` until cert-manager is installed and the operator restarts.
+
+### Client Authentication Modes
+
+| Value      | Memcached Options                                               | Client Without a Certificate | Client With a Certificate `ca.crt` Does Not Verify |
+|------------|-----------------------------------------------------------------|------------------------------|----------------------------------------------------|
+| `none`     | (none)                                                          | Accepted                     | Not asked for a certificate                        |
+| `optional` | `-o ssl_ca_cert=/etc/memcached/tls/ca.crt -o ssl_verify_mode=1` | Accepted                     | Refused                                            |
+| `required` | `-o ssl_ca_cert=/etc/memcached/tls/ca.crt -o ssl_verify_mode=2` | Refused                      | Refused                                            |
+
+---
+
+## TLSIssuerRef
+
+`TLSIssuerRef` names the cert-manager issuer that signs the server certificate. `kind` and `group` are free strings, so an external issuer with its own kind and group works.
+
+| Field   | Type     | Default             | Validation            | Description                                             |
+|---------|----------|---------------------|-----------------------|---------------------------------------------------------|
+| `name`  | `string` | --                  | required, minLength=1 | Name of the issuer                                      |
+| `kind`  | `string` | `"Issuer"`          | --                    | Kind of the issuer, such as `Issuer` or `ClusterIssuer` |
+| `group` | `string` | `"cert-manager.io"` | --                    | API group of the issuer                                 |
+
+The Certificate covers the instance's Service names and, through two wildcards, the per-pod names in [`serverList`](#serverlist): `<name>`, `<name>.<namespace>`, `<name>.<namespace>.svc`, `<name>.<namespace>.svc.cluster.local`, `*.<name>.<namespace>.svc`, and `*.<name>.<namespace>.svc.cluster.local`. Its duration, renewal, and key settings are cert-manager's defaults.
 
 ---
 
@@ -218,12 +245,12 @@ Complete field reference for the `Memcached` Custom Resource Definition.
 
 ### Status Conditions
 
-| Condition Type | Status Values    | Description                                                                                                         |
-|----------------|------------------|---------------------------------------------------------------------------------------------------------------------|
-| `Available`    | `True` / `False` | `True` when the StatefulSet has at least one ready pod                                                              |
-| `Progressing`  | `True` / `False` | `True` when a rollout or scale operation is in progress                                                             |
-| `Degraded`     | `True` / `False` | `True` when fewer replicas than desired are ready                                                                   |
-| `Ready`        | `True` / `False` | `True` when all desired replicas are ready and `desiredReplicas > 0`. See [Ready Condition](#ready-condition) below |
+| Condition Type | Status Values    | Description                                                                                                                                                                                                                 |
+|----------------|------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Available`    | `True` / `False` | `True` when the StatefulSet has at least one ready pod                                                                                                                                                                      |
+| `Progressing`  | `True` / `False` | `True` when a rollout or scale operation is in progress                                                                                                                                                                     |
+| `Degraded`     | `True` / `False` | `True` when fewer replicas than desired are ready, a referenced Secret is missing (reason `SecretNotFound`), or `tls.issuerRef` is set and the operator found no cert-manager at startup (reason `CertManagerNotAvailable`) |
+| `Ready`        | `True` / `False` | `True` when all desired replicas are ready and `desiredReplicas > 0`. See [Ready Condition](#ready-condition) below                                                                                                         |
 
 #### Ready Condition
 
@@ -316,18 +343,32 @@ The defaulting webhook sets values for omitted fields before the resource is per
 
 The validation webhook enforces cross-field constraints that cannot be expressed with kubebuilder markers alone.
 
-| Rule                        | Condition                                                       | Error                                                                                                                                |
-|-----------------------------|-----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------|
-| Memory limit sufficient     | `resources.limits.memory` is set and `memcached` section exists | `resources.limits.memory` must be at least `maxMemoryMB + 32Mi` (operational overhead for connections, threads, internal structures) |
-| PDB mutual exclusivity      | PDB is enabled                                                  | `minAvailable` and `maxUnavailable` cannot both be set                                                                               |
-| PDB requires a budget field | PDB is enabled                                                  | One of `minAvailable` or `maxUnavailable` must be set                                                                                |
-| PDB minAvailable < replicas | PDB is enabled with integer `minAvailable`                      | `minAvailable` must be strictly less than `replicas`                                                                                 |
-| Graceful shutdown timing    | Graceful shutdown is enabled                                    | `terminationGracePeriodSeconds` must exceed `preStopDelaySeconds`                                                                    |
-| SASL secret required        | `security.sasl.enabled` is `true`                               | `credentialsSecretRef.name` must be non-empty                                                                                        |
-| TLS secret required         | `security.tls.enabled` is `true`                                | `certificateSecretRef.name` must be non-empty                                                                                        |
-| Replicas/autoscaling mutex  | `autoscaling.enabled` is `true`                                 | `spec.replicas` must not be set                                                                                                      |
-| minReplicas <= maxReplicas  | `autoscaling.enabled` is `true` with `minReplicas` set          | `minReplicas` must not exceed `maxReplicas`                                                                                          |
-| CPU request for HPA         | `autoscaling.enabled` with CPU utilization metric               | `resources.requests.cpu` must be set                                                                                                 |
+| Rule                                | Condition                                                       | Error                                                                                                                                |
+|-------------------------------------|-----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------|
+| Memory limit sufficient             | `resources.limits.memory` is set and `memcached` section exists | `resources.limits.memory` must be at least `maxMemoryMB + 32Mi` (operational overhead for connections, threads, internal structures) |
+| PDB mutual exclusivity              | PDB is enabled                                                  | `minAvailable` and `maxUnavailable` cannot both be set                                                                               |
+| PDB requires a budget field         | PDB is enabled                                                  | One of `minAvailable` or `maxUnavailable` must be set                                                                                |
+| PDB minAvailable < replicas         | PDB is enabled with integer `minAvailable`                      | `minAvailable` must be strictly less than `replicas`                                                                                 |
+| Graceful shutdown timing            | Graceful shutdown is enabled                                    | `terminationGracePeriodSeconds` must exceed `preStopDelaySeconds`                                                                    |
+| SASL secret required                | `security.sasl.enabled` is `true`                               | `credentialsSecretRef.name` must be non-empty                                                                                        |
+| TLS certificate source              | `security.tls.enabled` is `true`                                | One of `certificateSecretRef.name` and `issuerRef` must be set                                                                       |
+| TLS certificate source exclusive    | `security.tls.enabled` is `true`                                | `certificateSecretRef.name` and `issuerRef` are mutually exclusive                                                                   |
+| clientAuth matches enableClientCert | `security.tls.enableClientCert` is `true`                       | `clientAuth` must be unset or `required`                                                                                             |
+| Memcached version for TLS           | `security.tls.enabled` is `true`                                | The image tag must not name a memcached version below 1.5.13                                                                         |
+| Replicas/autoscaling mutex          | `autoscaling.enabled` is `true`                                 | `spec.replicas` must not be set                                                                                                      |
+| minReplicas <= maxReplicas          | `autoscaling.enabled` is `true` with `minReplicas` set          | `minReplicas` must not exceed `maxReplicas`                                                                                          |
+| CPU request for HPA                 | `autoscaling.enabled` with CPU utilization metric               | `resources.requests.cpu` must be set                                                                                                 |
+
+The image check reads `spec.image`, or `memcached:1.6` when it is not set, and judges the tag only when the image's repository name, the last path segment, is `memcached`. A digest reference, a reference without a tag, a tag that does not start with a version, `1.5` without a patch number, and an image with another repository name get no verdict.
+
+### Validation Warnings
+
+The validation webhook admits these CRs and returns a warning, which `kubectl` prints:
+
+| Condition                                                             | Warning                                                                                                                                                                |
+|-----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `security.tls.enableClientCert` is `true`                             | `spec.security.tls.enableClientCert is deprecated; use clientAuth: required`                                                                                           |
+| `security.tls.enabled` is `true` and the image check gives no verdict | `spec.image "<image>": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls` |
 
 ---
 
@@ -427,7 +468,7 @@ spec:
       enabled: true
       certificateSecretRef:
         name: memcached-tls
-      enableClientCert: true
+      clientAuth: required
     networkPolicy:
       enabled: true
       allowedSources:

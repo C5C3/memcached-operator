@@ -190,7 +190,9 @@ kubectl create secret generic <secret-name> -n <namespace> \
 
 **Missing TLS Secret**
 
-When TLS is enabled (`security.tls.enabled: true`), the operator mounts the Secret referenced by `certificateSecretRef` at `/etc/memcached/tls/`. If the Secret does not exist or is missing the required keys (`tls.crt`, `tls.key`), the pod fails to start.
+When TLS is enabled (`security.tls.enabled: true`), the operator mounts the Secret referenced by `certificateSecretRef`, or with `issuerRef` the Secret `<name>-tls` that cert-manager writes, at `/etc/memcached/tls/`. If the Secret does not exist or is missing the required keys (`tls.crt`, `tls.key`), the pod fails to start.
+
+For a Secret that cert-manager has not written yet, see section 9, TLS Certificate from issuerRef Not Issued.
 
 ```bash
 kubectl get secret <secret-name> -n <namespace>
@@ -206,7 +208,7 @@ kubectl create secret tls <secret-name> -n <namespace> \
   --key=/path/to/tls.key
 ```
 
-If `enableClientCert: true` is set, the Secret must also contain a `ca.crt` key:
+If `clientAuth` is `optional` or `required`, or the deprecated `enableClientCert: true` is set, the Secret must also contain a `ca.crt` key:
 
 ```bash
 kubectl create secret generic <secret-name> -n <namespace> \
@@ -325,13 +327,55 @@ Fix: Specify only one of `minAvailable` or `maxUnavailable`.
 
 **Missing Secret references when security features are enabled**
 
-When SASL is enabled, `credentialsSecretRef.name` must be set. When TLS is enabled, `certificateSecretRef.name` must be set.
+When SASL is enabled, `credentialsSecretRef.name` must be set. When TLS is enabled, `certificateSecretRef.name` or `issuerRef` must be set.
 
 ```text
 spec.security.sasl.credentialsSecretRef.name: Required value: credentialsSecretRef.name is required when SASL is enabled
+spec.security.tls.certificateSecretRef.name: Required value: certificateSecretRef.name or issuerRef is required when TLS is enabled
 ```
 
-Fix: Provide the required Secret reference name.
+Fix: Provide the required Secret reference name, or for TLS an `issuerRef` that names a cert-manager issuer.
+
+**issuerRef and certificateSecretRef.name both set**
+
+With `issuerRef`, the operator names the TLS Secret `<name>-tls` itself, so the webhook rejects a CR that also sets `certificateSecretRef.name`.
+
+```text
+spec.security.tls.issuerRef: Invalid value: "memcached-ca": issuerRef and certificateSecretRef.name are mutually exclusive
+```
+
+Fix: Remove one of the two.
+
+**clientAuth contradicts enableClientCert**
+
+`enableClientCert: true` is the deprecated form of `clientAuth: required`, so the webhook rejects it together with `clientAuth: none` or `optional`.
+
+```text
+spec.security.tls.clientAuth: Invalid value: "optional": clientAuth "optional" contradicts enableClientCert: true; remove enableClientCert
+```
+
+Fix: Remove `enableClientCert`.
+
+**TLS on a memcached version without TLS support**
+
+When TLS is enabled, the webhook rejects an image whose tag names a memcached version below 1.5.13. It reads the tag only when the repository name, the last path segment of the image, is `memcached`.
+
+```text
+spec.image: Invalid value: "memcached:1.4.39": TLS needs memcached 1.5.13 or later; the image tag names 1.4.39
+```
+
+Fix: Use memcached 1.5.13 or later, such as the default `memcached:1.6`, or disable TLS.
+
+**Warnings about TLS settings**
+
+Some settings are admitted with a warning, which `kubectl` prints as a `Warning:` line:
+
+```text
+Warning: spec.image "registry.example/cache:2.0": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls
+Warning: spec.security.tls.enableClientCert is deprecated; use clientAuth: required
+```
+
+The first appears when TLS is enabled and the image reference does not tell the memcached version: a digest, no tag, `latest`, `1.5` without a patch number, or a repository name other than `memcached`. Make sure the image runs memcached 1.5.13 or later built with TLS support. For the second, replace `enableClientCert: true` with `clientAuth: required`; the pods are not restarted.
 
 **terminationGracePeriodSeconds <= preStopDelaySeconds**
 
@@ -444,6 +488,8 @@ kubectl logs -n memcached-operator-system deployment/memcached-operator-controll
 ```
 
 Fix: Delete or rename the conflicting object. The operator retries with backoff and creates its own object once the name is free.
+
+For a cert-manager Certificate the message reads `exists and is not controlled by Memcached`; see section 9, TLS Certificate from issuerRef Not Issued.
 
 **Leader election issues**
 
@@ -748,6 +794,79 @@ spec:
       enabled: true
       # allowedSources omitted = all sources allowed on Memcached ports
 ```
+
+---
+
+## 9. TLS Certificate from issuerRef Not Issued
+
+### Symptom
+
+A Memcached with `spec.security.tls.issuerRef` reports `Degraded=True`, and its pods do not start because the Secret `<name>-tls` does not exist.
+
+```bash
+kubectl get memcached <name> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="Degraded")]}' | jq .
+```
+
+### Diagnosis
+
+**Check the Certificate and its Secret:**
+
+Both are named `<name>-tls`. The operator creates the Certificate, and cert-manager writes the Secret.
+
+```bash
+kubectl get certificate <name>-tls -n <namespace>
+kubectl get secret <name>-tls -n <namespace>
+```
+
+**Check whether the operator found cert-manager at startup:**
+
+```bash
+kubectl logs -n memcached-operator-system deployment/memcached-operator-controller-manager -c manager | grep "cert-manager Certificate API"
+```
+
+### Common Causes and Fixes
+
+**Degraded with reason `CertManagerNotAvailable`**
+
+The operator looks up the cert-manager Certificate API once at startup. When it finds none, it logs `cert-manager Certificate API not found; spec.security.tls.issuerRef will not be reconciled until the operator restarts`, creates no Certificate, and reports `Degraded=True` with reason `CertManagerNotAvailable` for every Memcached with `issuerRef`, ahead of `SecretNotFound`:
+
+```text
+spec.security.tls.issuerRef is set, but the cert-manager.io/v1 Certificate API was not found when the operator started; install cert-manager and restart the operator
+```
+
+Fix: Install cert-manager (see [Installation](installation.md)), then restart the operator. It does not notice cert-manager installed after it started.
+
+```bash
+kubectl rollout restart deployment -n memcached-operator-system --selector=control-plane=controller-manager
+```
+
+**Degraded with reason `SecretNotFound` for `<name>-tls`**
+
+The Certificate exists, but cert-manager has not issued it yet, so the Secret is missing. The condition message reads `Referenced Secrets not found: <name>-tls`. The operator does not copy the Certificate's status; read it from the Certificate:
+
+```bash
+kubectl describe certificate <name>-tls -n <namespace>
+```
+
+Its `Ready` condition and events say why issuance is pending. Also check that the issuer named in `issuerRef` exists and is ready:
+
+```bash
+kubectl get issuer <issuer> -n <namespace>   # kind: Issuer
+kubectl get clusterissuer <issuer>           # kind: ClusterIssuer
+```
+
+Fix: Correct the issuer or `issuerRef`. Once cert-manager writes the Secret, the operator reconciles the Memcached and the pods start.
+
+**Reconcile fails with `exists and is not controlled by Memcached`**
+
+A Certificate named `<name>-tls` already exists and the Memcached does not control it, for example one created by hand. The operator never adopts or changes it. The reconcile fails with `Certificate <namespace>/<name>-tls exists and is not controlled by Memcached <name>`, and a `Warning` event with reason `AlreadyExists` is recorded on the Memcached:
+
+```bash
+kubectl get events -n <namespace> --field-selector reason=AlreadyExists
+kubectl get certificate <name>-tls -n <namespace> -o jsonpath='{.metadata.ownerReferences}'
+```
+
+Fix: Delete the conflicting Certificate. cert-manager keeps its Secret by default. The operator retries with backoff and creates its own Certificate. A Memcached without `issuerRef` leaves such a Certificate alone.
 
 ---
 

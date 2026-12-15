@@ -175,7 +175,7 @@ Prometheus UI under **Status > Targets**.
 
 ## 4. TLS-Enabled
 
-Encrypts client-to-Memcached traffic using TLS. Memcached serves TLS on the standard port 11211; plaintext connections to it are reset.
+Encrypts client-to-Memcached traffic using TLS. Memcached serves TLS on the standard port 11211; plaintext connections to it are reset. For the client side, see [Connecting Clients over TLS](tls-clients.md).
 
 ### Create the TLS Secret
 
@@ -221,24 +221,43 @@ spec:
 **Key field choices:**
 
 - **`security.tls.enabled: true`** -- Adds the `-Z` flag and TLS certificate options to the memcached process args. The TLS certificate Secret is mounted at `/etc/memcached/tls/`.
-- **`certificateSecretRef.name`** -- References the Secret containing `tls.crt` and `tls.key` keys. The Secret must exist before the CR is applied; otherwise, pods will fail to start due to a volume mount error. The validating webhook rejects the CR if this field is empty when TLS is enabled.
+- **`certificateSecretRef.name`** -- References the Secret containing `tls.crt` and `tls.key` keys. The Secret must exist before the CR is applied; otherwise, pods will fail to start due to a volume mount error. The validating webhook rejects the CR if TLS is enabled and neither this field nor `issuerRef` is set.
 
-To also require client certificates (mTLS), add `enableClientCert: true`:
+To also require client certificates (mTLS), add `clientAuth: required`:
 
 ```yaml
     tls:
       enabled: true
-      enableClientCert: true
+      clientAuth: required
       certificateSecretRef:
         name: memcached-tls-certs
 ```
 
-With `enableClientCert: true` the operator adds `-o ssl_ca_cert=/etc/memcached/tls/ca.crt -o ssl_verify_mode=2`, and the Secret must contain `ca.crt`. Memcached then refuses every client that presents no certificate or one that `ca.crt` does not verify, so each client needs its own certificate and key from that CA.
+With `clientAuth: required` the operator adds `-o ssl_ca_cert=/etc/memcached/tls/ca.crt -o ssl_verify_mode=2`, and the Secret must contain `ca.crt`. Memcached then refuses every client that presents no certificate or one that `ca.crt` does not verify, so each client needs its own certificate and key from that CA.
+
+`clientAuth: optional` adds `-o ssl_verify_mode=1` instead: memcached accepts a client without a certificate and refuses one whose certificate `ca.crt` does not verify, so you can give clients certificates before you switch to `required`. `enableClientCert: true` still works as the deprecated form of `clientAuth: required`, and the webhook returns a warning for it.
 
 **Resources created:**
 
 - **StatefulSet** `memcached-tls` -- 3 replicas with memcached args including `-Z -o ssl_chain_cert=/etc/memcached/tls/tls.crt -o ssl_key=/etc/memcached/tls/tls.key`, a volume mount for the TLS Secret, and container port 11211
 - **Service** `memcached-tls` -- headless Service with port 11211 (memcached)
+
+### Let cert-manager issue the certificate
+
+Instead of a Secret you create, `issuerRef` names a cert-manager issuer:
+
+```yaml
+    tls:
+      enabled: true
+      issuerRef:
+        name: memcached-ca
+```
+
+The operator then creates a cert-manager **Certificate** named `<name>-tls`, here `memcached-tls-tls`, for the Service and pod names of the instance, signed by that issuer. cert-manager writes the certificate to the Secret of the same name, and the pods mount it.
+
+`kind` defaults to `Issuer` and `group` to `cert-manager.io`; set `kind: ClusterIssuer` for a cluster-wide issuer. Leave out `certificateSecretRef`: the webhook rejects a CR that sets both. Removing `issuerRef`, disabling TLS, or deleting the CR deletes the Certificate; cert-manager keeps the Secret by default.
+
+cert-manager must be installed when the operator starts (see [Installation](installation.md)). For the names in the certificate, the CA clients trust, and client certificates from the same issuer, see [Connecting Clients over TLS](tls-clients.md).
 
 ---
 
@@ -510,6 +529,26 @@ memcache_servers = keystone-cache.openstack.svc.cluster.local:11211
 ```
 
 pymemcache resolves the headless Service name to individual pod IPs automatically, enabling client-side consistent hashing across all Memcached replicas.
+
+**Keystone over TLS:** With TLS enabled on the instance (see section 4), add the TLS options to `[cache]`. oslo.cache supports TLS with the `dogpile.cache.pymemcache` backend, so the backend stays:
+
+```ini
+[cache]
+enabled = true
+backend = dogpile.cache.pymemcache
+memcache_servers = keystone-cache.openstack.svc.cluster.local:11211
+tls_enabled = true
+tls_cafile = /etc/keystone/memcached/ca.crt
+```
+
+With `clientAuth: optional` or `required`, also give Keystone its client certificate and key:
+
+```ini
+tls_certfile = /etc/keystone/memcached-client/tls.crt
+tls_keyfile = /etc/keystone/memcached-client/tls.key
+```
+
+The paths are where the files are mounted into the Keystone pod. `keystone-cache.openstack.svc.cluster.local` is one of the names in the certificate the operator requests through `issuerRef`. See [Connecting Clients over TLS](tls-clients.md) for the CA to trust, client certificates from the same issuer, and the other `tls_*` options.
 
 **Resources created:**
 

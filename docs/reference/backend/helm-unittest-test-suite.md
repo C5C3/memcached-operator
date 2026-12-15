@@ -295,12 +295,12 @@ The most comprehensive test file, organized into 6 sections:
 
 2-document template (ClusterRole + ClusterRoleBinding):
 
-| Test                         | Assertion                                                                                                                                                                                             |
-|------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `rbac.create=true` (default) | 2 documents                                                                                                                                                                                           |
-| `rbac.create=false`          | 0 documents                                                                                                                                                                                           |
-| ClusterRole (doc 0)          | 12 rules covering memcacheds, memcacheds/status, memcacheds/finalizers, statefulsets, deployments (delete, get, list, watch), services, PDBs, networkpolicies, servicemonitors, HPAs, secrets, events |
-| ClusterRoleBinding (doc 1)   | roleRef to ClusterRole, subjects binding to SA in release namespace                                                                                                                                   |
+| Test                         | Assertion                                                                                                                                                                                                                        |
+|------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `rbac.create=true` (default) | 2 documents                                                                                                                                                                                                                      |
+| `rbac.create=false`          | 0 documents                                                                                                                                                                                                                      |
+| ClusterRole (doc 0)          | 13 rules covering memcacheds, memcacheds/status, memcacheds/finalizers, statefulsets, deployments (delete, get, list, watch), services, PDBs, networkpolicies, servicemonitors, HPAs, cert-manager certificates, secrets, events |
+| ClusterRoleBinding (doc 1)   | roleRef to ClusterRole, subjects binding to SA in release namespace                                                                                                                                                              |
 
 ### 4. Leader Election RBAC (`rbac_leader_election_test.yaml`)
 

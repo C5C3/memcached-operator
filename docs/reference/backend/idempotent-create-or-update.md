@@ -131,16 +131,20 @@ if apierrors.IsAlreadyExists(err) {
 `controllerutil.SetControllerReference`. The success, Conflict, and other-error
 branches then run on the result of `updateLive`.
 
-| Step | Action                                                                                                    |
-|------|-----------------------------------------------------------------------------------------------------------|
-| 1    | Log `Resource exists but is not in the cache, reading it from the API server` with `kind` and `name`      |
-| 2    | Read the object through `r.liveReader()` into a new, empty object of the same type                        |
-| 3    | If the CR does not control the object, emit the `Warning` event and return the error below                |
-| 4    | Copy the live object over `obj`, keep a copy, and call `mutate`                                           |
-| 5    | Return `OperationResultNone` when nothing changed; otherwise `Update` and return `OperationResultUpdated` |
+| Step | Action                                                                                                                        |
+|------|-------------------------------------------------------------------------------------------------------------------------------|
+| 1    | Log `Resource exists but is not in the cache, reading it from the API server` with `kind` and `name`                          |
+| 2    | Read the object through `r.liveReader()` into a new, empty object of the same type and with the same group, version, and kind |
+| 3    | If the CR does not control the object, emit the `Warning` event and return the error below                                    |
+| 4    | Copy the live object over `obj`, keep a copy, and call `mutate`                                                               |
+| 5    | Return `OperationResultNone` when nothing changed; otherwise `Update` and return `OperationResultUpdated`                     |
 
 The live read goes into a new object because `obj` still holds the desired
-state of the failed create. The update restores the managed-by label, so the
+state of the failed create. `updateLive` copies the group, version, and kind of
+`obj` to the new object: an `unstructured.Unstructured`, such as the
+cert-manager Certificate, carries its kind only in its fields, so a new empty
+one has no kind to read. `TestReconcileResource_AlreadyExists_KeepsTheKindOfAnUnstructuredObject`
+covers it. The update restores the managed-by label, so the
 object re-enters the cache. `Update` errors are returned unwrapped, so a
 Conflict reaches the retry loop; before returning one, `updateLive` clears the
 `resourceVersion` it copied into `obj`, so the retry's Create is answered with
@@ -263,6 +267,19 @@ func (r *MemcachedReconciler) reconcileStatefulSet(ctx context.Context, mc *memc
 `deleteLegacyDeployment` does not go through `reconcileResource`: it deletes the
 Deployment that earlier releases created and emits its own `Deleted` event (see
 [Legacy Deployment Migration](deployment-reconciliation.md#legacy-deployment-migration)).
+
+`reconcileCertificate` passes an `unstructured.Unstructured` with the
+`cert-manager.io/v1` `Certificate` kind and the resource kind `Certificate`
+(see [TLS Encryption](tls-encryption.md#reconcilecertificate)). The manager's
+client does not cache unstructured objects, so `CreateOrUpdate` reads the
+Certificate from the API server and finds one without the managed-by label as
+well. Its mutate function therefore checks ownership itself: for an existing
+Certificate the Memcached does not control, it returns
+`Certificate <namespace>/<name>-tls exists and is not controlled by Memcached <name>`
+and emits the `AlreadyExists` `Warning` event, so `reconcileResource` returns
+`reconciling Certificate: ...` without an update. `updateLive` handles only a
+create that loses a race with another create of the same Certificate.
+`deleteOwnedCertificate` does not go through `reconcileResource`.
 
 The builder functions (`constructStatefulSet`, `constructService`) are pure
 functions of the CR spec and the object they fill. They take the Memcached CR

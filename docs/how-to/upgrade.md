@@ -382,6 +382,96 @@ pod template changes once more, so the same instances restart a second time,
 one pod at a time, each replaced pod starts with an empty cache, and the
 instances serve every TLS client again.
 
+## Upgrading to issuerRef and clientAuth
+
+Releases after v0.8.0 add two fields to `spec.security.tls`: `issuerRef`, for
+which the operator reconciles a cert-manager Certificate, and `clientAuth`,
+which selects `none`, `optional`, or `required` client certificates (see
+[Connecting Clients over TLS](tls-clients.md)). The validating webhook also
+checks the memcached version an image tag names. The pod template of existing
+instances stays the same, so this change restarts no Memcached pods.
+
+### The operator needs Certificate permissions
+
+The operator now needs `create`, `delete`, `get`, `list`, `patch`, `update`,
+and `watch` on `certificates` in the `cert-manager.io` API group. It looks up
+the cert-manager Certificate API once at startup and, when it finds it,
+watches Certificates. With cert-manager installed and the rule missing, the
+operator cannot list Certificates, its cache never syncs, and the manager
+exits. Apply the role together with the image: `config/rbac/role.yaml` and the
+chart ClusterRole ship the rule, and `make deploy`, the single-file
+`install.yaml`, and `helm upgrade` apply it. If you only change the operator
+image, apply the RBAC changes as well (see
+[RBAC permission changes](#rbac-permission-changes)).
+
+### Helm installs must apply the new CRD
+
+The CRD in the chart now carries `issuerRef` and `clientAuth`. `helm upgrade`
+never updates the files in the chart's `crds/` directory, so with the default
+`crds.managedByHelm=false` the old CRD stays in place. With the old CRD,
+`kubectl apply` rejects `issuerRef` and `clientAuth` in a Memcached as unknown
+fields, and a client that does not ask for strict field validation has them
+dropped. Apply the CRD by hand before you upgrade the chart:
+
+```bash
+kubectl apply -f https://github.com/c5c3/memcached-operator/releases/download/<new-version>/memcached.c5c3.io_memcacheds.yaml
+```
+
+Or let Helm manage the CRD with `crds.managedByHelm=true`, as described in
+[Helm installs need the new CRD](#helm-installs-need-the-new-crd).
+
+### enableClientCert is deprecated
+
+`clientAuth: required` replaces `enableClientCert: true`. `enableClientCert`
+still works and produces the same memcached options as before. The webhook
+returns the warning
+`spec.security.tls.enableClientCert is deprecated; use clientAuth: required`
+for every create and update of a CR that sets it, which `kubectl` prints as a
+`Warning:` line. Replace `enableClientCert: true` with `clientAuth: required`;
+the pod template stays the same, so the pods are not restarted. The command in
+[Clients without a certificate are refused](#clients-without-a-certificate-are-refused)
+lists the instances that set it.
+
+The webhook rejects `enableClientCert: true` together with `clientAuth: none`
+or `optional`, with `clientAuth "<value>" contradicts enableClientCert: true;
+remove enableClientCert`.
+
+### TLS on memcached below 1.5.13 is rejected
+
+The webhook now rejects TLS on an image whose tag names a memcached version
+below 1.5.13:
+
+```text
+spec.image: Invalid value: "memcached:1.4.39": TLS needs memcached 1.5.13 or later; the image tag names 1.4.39
+```
+
+A CR that is already stored is not checked again until its next update, and
+that update is rejected until you raise the image or disable TLS. List the
+instances with TLS enabled and their images:
+
+```bash
+kubectl get memcacheds.memcached.c5c3.io -A \
+  -o jsonpath='{range .items[?(@.spec.security.tls.enabled==true)]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.image}{"\n"}{end}'
+```
+
+The webhook reads the tag only when the repository name, the last path segment
+of the image, is `memcached`. When the reference does not tell the version (a
+digest, no tag, `latest`, `1.5` without a patch number, or another repository
+name), it admits the CR with the warning
+`spec.image "<image>": cannot tell from the image reference whether memcached supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls`.
+
+### Rolling back requires certificateSecretRef and enableClientCert
+
+The previous release knows neither `issuerRef` nor `clientAuth`. Before you
+roll back, change every Memcached that sets them while the new operator still
+runs:
+
+- Replace `issuerRef` with `certificateSecretRef: {name: <name>-tls}`. The
+  operator deletes the Certificate, cert-manager keeps the Secret, and the pods
+  keep the certificate last issued, which is no longer renewed.
+- Replace `clientAuth: required` with `enableClientCert: true`. The previous
+  release has no `optional` mode.
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may

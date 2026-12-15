@@ -604,8 +604,9 @@ and so needs `list` and `watch` as well as `get`. The operator keeps `get`,
 
 ## Reconcile Integration
 
-The `Reconcile` method calls `reconcileStatefulSet` first after fetching the
-Memcached CR:
+The `Reconcile` method calls `reconcileStatefulSet` after fetching the
+Memcached CR and reconciling the cert-manager Certificate (see
+[TLS Encryption](tls-encryption.md#reconcilecertificate)):
 
 ```go
 func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -619,6 +620,12 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
     // ... reconcile metrics ...
 
+    var certManagerMissing bool
+    certManagerMissing, reconcileErr = r.reconcileCertificate(ctx, memcached)
+    if reconcileErr != nil {
+        return ctrl.Result{}, reconcileErr
+    }
+
     var missingSecrets []string
     missingSecrets, reconcileErr = r.reconcileStatefulSet(ctx, memcached)
     if reconcileErr != nil {
@@ -628,7 +635,7 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
     // ... reconcileHPA, reconcileService, reconcilePDB, reconcileServiceMonitor, reconcileNetworkPolicy ...
 
     var statusResult ctrl.Result
-    statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets)
+    statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets, certManagerMissing)
     if reconcileErr != nil {
         return ctrl.Result{}, reconcileErr
     }

@@ -148,6 +148,31 @@ func TestSampleYAMLTLS(t *testing.T) {
 	}
 }
 
+// TestSampleYAMLTLSIssuer validates the TLS sample that names a cert-manager issuer.
+func TestSampleYAMLTLSIssuer(t *testing.T) {
+	memcached := loadSampleYAML(t, "memcached_v1beta1_tls_issuer.yaml")
+
+	if memcached.Spec.Security == nil || memcached.Spec.Security.TLS == nil {
+		t.Fatal("expected spec.security.tls to be set in the TLS issuer sample")
+	}
+	tls := memcached.Spec.Security.TLS
+	if !tls.Enabled {
+		t.Error("expected spec.security.tls.enabled to be true in the TLS issuer sample")
+	}
+	if tls.IssuerRef == nil || tls.IssuerRef.Name == "" {
+		t.Fatalf("expected spec.security.tls.issuerRef.name to be set, got %+v", tls.IssuerRef)
+	}
+	if tls.CertificateSecretRef.Name != "" {
+		t.Errorf("expected no certificateSecretRef.name next to issuerRef, got %q", tls.CertificateSecretRef.Name)
+	}
+	if tls.ClientAuth == nil || *tls.ClientAuth != TLSClientAuthOptional {
+		t.Errorf("expected spec.security.tls.clientAuth %q, got %v", TLSClientAuthOptional, tls.ClientAuth)
+	}
+	if errs := validateTLS(memcached); len(errs) != 0 {
+		t.Errorf("expected the TLS issuer sample to pass validateTLS, got %v", errs)
+	}
+}
+
 // TestSampleYAMLProduction validates the production sample with comprehensive configuration.
 func TestSampleYAMLProduction(t *testing.T) {
 	memcached := loadSampleYAML(t, "memcached_v1beta1_production.yaml")

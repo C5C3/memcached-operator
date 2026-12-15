@@ -104,16 +104,19 @@ Reconciliation reacts to the **current state**, not to a sequence of events. If 
 
 The controller sets up watches for the following resources. All child resource watches are filtered to resources owned by a `Memcached` CR via owner references.
 
-| Resource         | API Group               | Watch Reason                                         |
-|------------------|-------------------------|------------------------------------------------------|
-| `Memcached`      | `memcached.c5c3.io`     | Primary resource; triggers reconciliation on changes |
-| `StatefulSet`    | `apps`                  | Detect drift, observe rollout status                 |
-| `Service`        | core (`""`)             | Detect drift                                         |
-| `PDB`            | `policy`                | Detect drift                                         |
-| `ServiceMonitor` | `monitoring.coreos.com` | Detect drift (if monitoring enabled)                 |
-| `NetworkPolicy`  | `networking.k8s.io`     | Detect drift (if network policy enabled)             |
+| Resource         | API Group               | Watch Reason                                                                                                                          |
+|------------------|-------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+| `Memcached`      | `memcached.c5c3.io`     | Primary resource; triggers reconciliation on changes                                                                                  |
+| `StatefulSet`    | `apps`                  | Detect drift, observe rollout status                                                                                                  |
+| `Service`        | core (`""`)             | Detect drift                                                                                                                          |
+| `PDB`            | `policy`                | Detect drift                                                                                                                          |
+| `ServiceMonitor` | `monitoring.coreos.com` | Detect drift (if monitoring enabled)                                                                                                  |
+| `NetworkPolicy`  | `networking.k8s.io`     | Detect drift (if network policy enabled)                                                                                              |
+| `Certificate`    | `cert-manager.io`       | Detect drift (if `security.tls.issuerRef` is set); watched as metadata only, and only when the operator found cert-manager at startup |
 
 The manager caches these kinds only for objects labeled `app.kubernetes.io/managed-by: memcached-operator`, except `Memcached` resources, and watches Secrets as metadata only, reading their payload from the API server; see [Manager Cache](../reference/backend/manager-cache.md).
+
+cert-manager is optional. The operator looks for the `cert-manager.io/v1` Certificate API once at startup and adds the Certificate watch only when it finds it, because a watch on a kind the cluster does not serve would keep the manager from starting. An operator started before cert-manager was installed reconciles no Certificate until it restarts.
 
 When any watched resource changes, the controller enqueues the owning `Memcached` CR for reconciliation. This ensures that if someone manually edits a managed StatefulSet or Service, the operator will detect the drift and restore the desired state.
 
@@ -132,7 +135,12 @@ Reconcile(ctx, req)
 |
 +-- 2. Set status condition: Progressing=True
 |
-+-- 3. Reconcile StatefulSet
++-- 3. Reconcile Certificate (if cert-manager was found at startup)
+|   +-- With TLS enabled and issuerRef set: build the desired Certificate <name>-tls
+|   |   (unstructured) and CreateOrUpdate it, refusing one the CR does not control
+|   +-- Otherwise: delete the Certificate <name>-tls if the CR controls it
+|
++-- 4. Reconcile StatefulSet
 |   +-- Build desired StatefulSet spec
 |   +-- CreateOrUpdate (controllerutil)
 |   |   +-- Create if not exists
@@ -140,35 +148,35 @@ Reconcile(ctx, req)
 |   +-- Set owner reference on StatefulSet
 |   +-- Delete the legacy Deployment named like the CR (only if the CR controls it)
 |
-+-- 4. Reconcile Service (headless, clusterIP: None)
++-- 5. Reconcile Service (headless, clusterIP: None)
 |   +-- Build desired Service spec
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
 |
-+-- 5. Reconcile PodDisruptionBudget (if HA PDB enabled)
++-- 6. Reconcile PodDisruptionBudget (if HA PDB enabled)
 |   +-- Build desired PDB spec
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
 |
-+-- 6. Reconcile ServiceMonitor (if monitoring enabled)
++-- 7. Reconcile ServiceMonitor (if monitoring enabled)
 |   +-- Check if ServiceMonitor CRD exists
 |   +-- Build desired ServiceMonitor spec
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
 |
-+-- 7. Reconcile NetworkPolicy (if security.networkPolicy enabled)
++-- 8. Reconcile NetworkPolicy (if security.networkPolicy enabled)
 |   +-- Build desired NetworkPolicy spec
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
 |
-+-- 8. Update Status
++-- 9. Update Status
 |   +-- Read StatefulSet status (readyReplicas)
 |   +-- Set conditions: Available, Progressing, Degraded, Ready
 |   +-- Set serverList, one entry per pod from the StatefulSet replica count
 |   +-- Set observedGeneration
 |   +-- Patch status sub-resource
 |
-+-- 9. Return result
++-- 10. Return result
     +-- No timed requeue; a change to the owned StatefulSet's status triggers the next reconcile through the watch
     +-- Exception: a 409 Conflict on the status write requeues the pass after 1 s without an error
 ```
@@ -244,17 +252,25 @@ Created when `spec.monitoring.enabled` is `true` and the ServiceMonitor CRD exis
 
 Created when `spec.security.networkPolicy.enabled` is `true`. Restricts ingress traffic to the Memcached port (11211) from only the specified `allowedSources`. When `allowedSources` is empty, all sources are allowed.
 
+### Certificate
+
+Created when `spec.security.tls.enabled` is `true`, `spec.security.tls.issuerRef` names a cert-manager issuer, and the operator found cert-manager at startup.
+The `cert-manager.io/v1` Certificate is named `<name>-tls`, asks for a Secret of the same name, and covers the Service's names and, through two wildcards, every per-pod name in `status.serverList`.
+cert-manager issues and renews the Secret; the pods mount it, and a renewal restarts them one at a time through the secret hash.
+The operator builds the Certificate as an unstructured object and has no cert-manager Go dependency. Without cert-manager the CR reports `Degraded` with reason `CertManagerNotAvailable`.
+See [TLS Encryption](../reference/backend/tls-encryption.md#cert-manager-certificate).
+
 ---
 
 ## Status Conditions
 
 The operator uses standard Kubernetes conditions to communicate the state of a `Memcached` instance:
 
-| Condition     | Meaning                                                 |
-|---------------|---------------------------------------------------------|
-| `Available`   | `True` when the StatefulSet has at least one ready pod  |
-| `Progressing` | `True` when a rollout or scale operation is in progress |
-| `Degraded`    | `True` when fewer replicas than desired are ready       |
+| Condition     | Meaning                                                                                                                                         |
+|---------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Available`   | `True` when the StatefulSet has at least one ready pod                                                                                          |
+| `Progressing` | `True` when a rollout or scale operation is in progress                                                                                         |
+| `Degraded`    | `True` when fewer replicas than desired are ready, a referenced Secret is missing, or `issuerRef` is set and the operator found no cert-manager |
 
 Condition updates use `meta.SetStatusCondition` to handle `lastTransitionTime` correctly -- the transition time is only updated when the condition's status value actually changes.
 
@@ -264,7 +280,7 @@ The `status.observedGeneration` field is set to the CR's `metadata.generation` a
 
 ## Owner References and Garbage Collection
 
-Every managed resource (StatefulSet, HPA, Service, PDB, ServiceMonitor, NetworkPolicy) gets a controller owner reference pointing back to the `Memcached` CR:
+Every managed resource (StatefulSet, HPA, Service, PDB, ServiceMonitor, NetworkPolicy, Certificate) gets a controller owner reference pointing back to the `Memcached` CR:
 
 ```yaml
 ownerReferences:
@@ -275,7 +291,7 @@ ownerReferences:
     blockOwnerDeletion: true
 ```
 
-This enables Kubernetes garbage collection: when the `Memcached` CR is deleted, the garbage collector automatically deletes all owned resources. No finalizer is required for this basic cleanup.
+This enables Kubernetes garbage collection: when the `Memcached` CR is deleted, the garbage collector automatically deletes all owned resources. No finalizer is required for this basic cleanup. The Secret that cert-manager writes for a Certificate is not owned by the CR, and cert-manager by default leaves it in place when the Certificate is deleted.
 
 ---
 

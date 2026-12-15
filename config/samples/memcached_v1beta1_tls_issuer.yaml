@@ -1,0 +1,21 @@
+---
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  labels:
+    app.kubernetes.io/name: memcached-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: memcached-tls-issuer
+spec:
+  replicas: 3
+  security:
+    tls:
+      enabled: true
+      # The operator creates the cert-manager Certificate memcached-tls-issuer-tls,
+      # which writes the Secret memcached-tls-issuer-tls. Requires cert-manager.
+      issuerRef:
+        name: memcached-ca
+        kind: Issuer
+      # Verify a client certificate when a client presents one; a client without
+      # one is still accepted. Client certificates must come from the same issuer.
+      clientAuth: optional

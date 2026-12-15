@@ -6,8 +6,9 @@ basic resource creation, scaling, configuration changes, monitoring, PDB managem
 graceful rolling updates, webhook validation, garbage collection, SASL
 authentication, TLS encryption, mutual TLS (mTLS), NetworkPolicy lifecycle,
 Service annotation propagation, status degraded detection, scale-to-zero
-behavior, owner reference GC chain validation, HPA autoscaling lifecycle, and
-the per-pod server list.
+behavior, owner reference GC chain validation, HPA autoscaling lifecycle,
+the per-pod server list, a server certificate the operator requests from
+cert-manager (`issuerRef`), and optional client authentication.
 
 The memcached pods run in a StatefulSet. Assertion files keep their earlier
 names, such as `01-assert-deployment.yaml`, and step names such as
@@ -189,7 +190,10 @@ test/e2e/
 │   ├── 06-invalid-pdb-min-ge-replicas.yaml
 │   ├── 07-invalid-autoscaling-replicas-conflict.yaml
 │   ├── 08-invalid-autoscaling-min-gt-max.yaml
-│   └── 09-invalid-autoscaling-cpu-no-request.yaml
+│   ├── 09-invalid-autoscaling-cpu-no-request.yaml
+│   ├── 10-invalid-tls-issuer-and-secret.yaml   # issuerRef and certificateSecretRef.name
+│   ├── 11-invalid-client-auth-contradiction.yaml  # enableClientCert: true, clientAuth: optional
+│   └── 12-invalid-tls-old-image.yaml           # TLS on memcached:1.4.39
 ├── cr-deletion/
 │   ├── chainsaw-test.yaml
 │   ├── 00-memcached.yaml           # CR with monitoring and PDB enabled
@@ -228,6 +232,26 @@ test/e2e/
 │   ├── 03-assert-status.yaml       # Status condition assertions
 │   ├── 04-mtls-client.yaml         # Client Pod with and without a certificate
 │   └── 04-assert-mtls-client.yaml  # Pod phase Succeeded
+├── tls-issuer/
+│   ├── chainsaw-test.yaml          # Test definition
+│   ├── 00-issuer.yaml              # Self-signed Issuer
+│   ├── 01-memcached.yaml           # v1beta1 CR test-issuer with tls.issuerRef
+│   ├── 01-assert-certificate.yaml  # Certificate test-issuer-tls owned by the CR, Ready=True
+│   ├── 01-assert-status.yaml       # Ready=True, Degraded=False
+│   ├── 02-tls-client.yaml          # Client Pod that verifies against ca.crt from test-issuer-tls
+│   ├── 02-assert-tls-client.yaml   # Pod phase Succeeded
+│   ├── 03-patch-certificate-secret-ref.yaml  # certificateSecretRef test-issuer-tls, issuerRef: null
+│   ├── 03-error-certificate-gone.yaml  # Certificate deleted assertion
+│   └── 03-assert-secret.yaml       # Secret test-issuer-tls kept
+├── tls-client-auth/
+│   ├── chainsaw-test.yaml          # Test definition
+│   ├── 00-cert-manager.yaml        # Server CA and another CA with their Issuers, one client Certificate from each
+│   ├── 00-assert-certificates-ready.yaml  # CA and client Certificates Ready=True
+│   ├── 01-memcached.yaml           # CR with issuerRef to the server CA Issuer, clientAuth: optional
+│   ├── 01-assert-statefulset.yaml  # ca.crt item, ssl_ca_cert and ssl_verify_mode=1 args
+│   ├── 01-assert-status.yaml       # Ready=True
+│   ├── 02-client.yaml              # Client Pod: no certificate, server CA certificate, other CA certificate
+│   └── 02-assert-client.yaml       # Pod phase Succeeded
 ├── network-policy/
 │   ├── chainsaw-test.yaml          # Test definition
 │   ├── 00-memcached.yaml           # CR with networkPolicy.enabled: true
@@ -426,20 +450,24 @@ under the same name (see [Graceful Shutdown](graceful-shutdown.md#rolling-update
 
 Verifies that the validating webhook rejects invalid CRs. Each step uses
 Chainsaw's `expect` with `($error != null): true` to assert that the `apply`
-operation fails.
+operation fails. The three TLS steps added with `issuerRef` and `clientAuth`
+also check the error text with `contains($error, '...')`.
 
-| Step                                    | Invalid CR                                            | Expected Rejection Reason                                    |
-|-----------------------------------------|-------------------------------------------------------|--------------------------------------------------------------|
-| reject-insufficient-memory-limit        | maxMemoryMB=64, memory limit=32Mi                     | Memory limit < maxMemoryMB + 32Mi overhead                   |
-| reject-pdb-mutual-exclusivity           | Both minAvailable and maxUnavailable set              | Mutually exclusive fields                                    |
-| reject-graceful-shutdown-invalid-period | terminationGracePeriodSeconds <= preStopDelaySeconds  | Termination period must exceed pre-stop delay                |
-| reject-sasl-without-secret-ref          | sasl.enabled=true, no credentialsSecretRef.name       | Missing required secret reference                            |
-| reject-tls-without-secret-ref           | tls.enabled=true, no certificateSecretRef.name        | Missing required secret reference                            |
-| reject-pdb-neither-set                  | PDB enabled, neither minAvailable nor maxUnavailable  | Exactly one of minAvailable or maxUnavailable required       |
-| reject-pdb-min-available-ge-replicas    | PDB minAvailable >= replicas                          | minAvailable must be less than replicas                      |
-| reject-autoscaling-replicas-conflict    | spec.replicas=3 and autoscaling.enabled=true          | spec.replicas and autoscaling.enabled are mutually exclusive |
-| reject-autoscaling-min-gt-max           | autoscaling.minReplicas=10, maxReplicas=5             | minReplicas must not exceed maxReplicas                      |
-| reject-autoscaling-cpu-no-request       | CPU utilization metric without resources.requests.cpu | CPU utilization metric requires resources.requests.cpu       |
+| Step                                                | Invalid CR                                                         | Expected Rejection Reason                                        |
+|-----------------------------------------------------|--------------------------------------------------------------------|------------------------------------------------------------------|
+| reject-insufficient-memory-limit                    | maxMemoryMB=64, memory limit=32Mi                                  | Memory limit < maxMemoryMB + 32Mi overhead                       |
+| reject-pdb-mutual-exclusivity                       | Both minAvailable and maxUnavailable set                           | Mutually exclusive fields                                        |
+| reject-graceful-shutdown-invalid-period             | terminationGracePeriodSeconds <= preStopDelaySeconds               | Termination period must exceed pre-stop delay                    |
+| reject-sasl-without-secret-ref                      | sasl.enabled=true, no credentialsSecretRef.name                    | Missing required secret reference                                |
+| reject-tls-without-secret-ref                       | tls.enabled=true, no certificateSecretRef.name                     | Missing required secret reference                                |
+| reject-pdb-neither-set                              | PDB enabled, neither minAvailable nor maxUnavailable               | Exactly one of minAvailable or maxUnavailable required           |
+| reject-pdb-min-available-ge-replicas                | PDB minAvailable >= replicas                                       | minAvailable must be less than replicas                          |
+| reject-autoscaling-replicas-conflict                | spec.replicas=3 and autoscaling.enabled=true                       | spec.replicas and autoscaling.enabled are mutually exclusive     |
+| reject-autoscaling-min-gt-max                       | autoscaling.minReplicas=10, maxReplicas=5                          | minReplicas must not exceed maxReplicas                          |
+| reject-autoscaling-cpu-no-request                   | CPU utilization metric without resources.requests.cpu              | CPU utilization metric requires resources.requests.cpu           |
+| reject-tls-issuer-and-secret-ref                    | tls.enabled=true with both issuerRef and certificateSecretRef.name | `issuerRef and certificateSecretRef.name are mutually exclusive` |
+| reject-client-auth-contradicting-enable-client-cert | enableClientCert=true and clientAuth=optional                      | `contradicts enableClientCert`                                   |
+| reject-tls-on-old-memcached-image                   | tls.enabled=true on image `memcached:1.4.39`                       | `TLS needs memcached 1.5.13 or later`                            |
 
 ### 8. CR Deletion & Garbage Collection (REQ-009)
 
@@ -483,10 +511,11 @@ Secret.
 
 **Directory**: `test/e2e/tls-encryption/`
 
-Verifies that enabling TLS encryption creates a cert-manager Certificate, adds
-the TLS volume, volumeMount, `-Z` and `ssl_chain_cert`/`ssl_key` container args,
-and adds no port: the StatefulSet and the Service keep only port 11211. A
-client Pod then connects to the instance over TLS.
+Verifies that enabling TLS with a Secret the test issues through its own
+cert-manager Certificate adds the TLS volume, volumeMount, `-Z` and
+`ssl_chain_cert`/`ssl_key` container args, and adds no port: the StatefulSet
+and the Service keep only port 11211. A client Pod then connects to the
+instance over TLS.
 
 | Step                          | Operation                                                 | Assertion                                                                                                                                                                                   |
 |-------------------------------|-----------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -556,6 +585,8 @@ The mTLS test extends TLS by verifying that `enableClientCert: true` causes the
 operator to project the `ca.crt` key from the Secret and add the
 `ssl_ca_cert=/etc/memcached/tls/ca.crt` and `ssl_verify_mode=2` args, which
 make memcached require a client certificate that `ca.crt` verifies.
+`enableClientCert` is deprecated in favor of `clientAuth: required`, which
+produces the same args; the webhook admits this CR with a deprecation warning.
 
 The `connect-mtls-client` step starts the Pod `test-mtls-client`, which runs
 `python:3.13-alpine` with a `python3 -c` script that uses only the Python
@@ -589,7 +620,7 @@ prints the Pod's log with `podLogs`.
 
 **CRD fields tested**:
 - `spec.security.tls.enabled` — Enables TLS encryption
-- `spec.security.tls.enableClientCert` — Enables mutual TLS (client cert verification)
+- `spec.security.tls.enableClientCert` — Enables mutual TLS (client cert verification); deprecated, same effect as `clientAuth: required`
 - `spec.security.tls.certificateSecretRef.name` — References the cert-manager Secret
 
 **Difference from TLS test**: The TLS volume includes three items (`tls.crt`,
@@ -933,6 +964,72 @@ and 1.
 **CRD fields tested**:
 - `spec.replicas`, which sets the number of pods and of `status.serverList` entries (3, then 2)
 
+### 26. TLS from a cert-manager Issuer
+
+**Directory**: `test/e2e/tls-issuer/`
+
+Verifies that a `v1beta1` Memcached with `spec.security.tls.issuerRef` gets a
+cert-manager Certificate `<name>-tls` that the Memcached controls, that a
+client can connect with the certificate cert-manager issues, and that
+switching the CR to `certificateSecretRef` removes the Certificate and keeps
+the Secret.
+
+| Step                             | Operation                                                 | Assertion                                                                                                                                                                    |
+|----------------------------------|-----------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| create-issuer                    | `apply` 00-issuer.yaml                                    | Self-signed Issuer `test-issuer-selfsigned`                                                                                                                                  |
+| create-memcached-cr              | `apply` 01-memcached.yaml                                 | CR `test-issuer` with `tls.enabled: true` and `issuerRef.name: test-issuer-selfsigned`                                                                                       |
+| assert-certificate-ready         | `assert` 01-assert-certificate.yaml                       | Certificate `test-issuer-tls` with the managed-by label, a controller owner reference to `test-issuer`, `secretName: test-issuer-tls`, the defaulted `issuerRef`, Ready=True |
+| assert-status-ready              | `assert` 01-assert-status.yaml                            | readyReplicas: 1, Available=True, Degraded=False, Ready=True                                                                                                                 |
+| connect-tls-client               | `apply` 02-tls-client.yaml, `assert` 02-assert-tls-client | Pod `test-issuer-client` reaches phase `Succeeded`                                                                                                                           |
+| switch-to-certificate-secret-ref | `patch` 03-patch-certificate-secret-ref.yaml              | Merge patch sets `certificateSecretRef: {name: test-issuer-tls}` and `issuerRef: null`                                                                                       |
+| assert-certificate-deleted       | `error` 03-error-certificate-gone.yaml                    | Certificate `test-issuer-tls` no longer exists                                                                                                                               |
+| assert-secret-kept               | `assert` 03-assert-secret.yaml                            | Secret `test-issuer-tls` still exists                                                                                                                                        |
+| assert-status-still-ready        | `assert` 01-assert-status.yaml                            | Ready=True after the switch                                                                                                                                                  |
+
+The test creates only the Issuer; the operator creates the Certificate, and
+cert-manager writes the Secret. The `connect-tls-client` step starts a
+`python:3.13-alpine` Pod that mounts `ca.crt` from the Secret
+`test-issuer-tls`, connects to port 11211 under the name
+`test-issuer.<namespace>.svc`, one of the Certificate's DNS names, verifies the
+server against `ca.crt`, and gets a reply to `version` that starts with
+`VERSION`. On failure, the step's `catch` prints the Pod's log with `podLogs`.
+
+**CRD fields tested**:
+- `spec.security.tls.issuerRef.name` — Names the cert-manager Issuer; `kind` and `group` take their defaults
+- `spec.security.tls.certificateSecretRef.name` — Replaces `issuerRef` with the same Secret
+
+### 27. Optional Client Authentication
+
+**Directory**: `test/e2e/tls-client-auth/`
+
+Verifies that `clientAuth: optional` with an `issuerRef` to a CA Issuer
+projects `ca.crt` and adds `-o ssl_ca_cert=/etc/memcached/tls/ca.crt` and
+`-o ssl_verify_mode=1`, and that memcached then accepts a client without a
+certificate and a client with a certificate from the server's CA, and refuses
+a client with a certificate from another CA.
+
+| Step                           | Operation                                              | Assertion                                                                                                                                                   |
+|--------------------------------|--------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| create-cert-manager-resources  | `apply` 00-cert-manager.yaml                           | Self-signed Issuer; CA Certificates and CA Issuers `test-client-auth-ca` and `test-client-auth-other-ca`; one client Certificate from each CA               |
+| assert-certificates-ready      | `assert` 00-assert-certificates-ready.yaml             | The two CA Certificates and the two client Certificates are Ready=True                                                                                      |
+| create-memcached-cr            | `apply` 01-memcached.yaml                              | CR `test-client-auth` with `tls.enabled: true`, `clientAuth: optional`, `issuerRef.name: test-client-auth-ca`                                               |
+| assert-statefulset-client-auth | `assert` 01-assert-statefulset.yaml                    | Volume for Secret `test-client-auth-tls` with `tls.crt`, `tls.key`, `ca.crt`; args end with `-o ssl_ca_cert=/etc/memcached/tls/ca.crt -o ssl_verify_mode=1` |
+| assert-status-ready            | `assert` 01-assert-status.yaml                         | readyReplicas: 1, Ready=True                                                                                                                                |
+| connect-clients                | `apply` 02-client.yaml, `assert` 02-assert-client.yaml | Pod `test-client-auth-client` reaches phase `Succeeded`                                                                                                     |
+
+The client Pod runs `python:3.13-alpine` and verifies the server against
+`ca.crt` from `test-client-auth-tls`. It runs three checks in this order: (1)
+without a client certificate, `version` gets a `VERSION` reply; (2) with the
+certificate from `test-client-auth-ca`, `version` gets a `VERSION` reply; (3)
+with the certificate from `test-client-auth-other-ca`, the handshake is
+refused with the TLS alert `unknown ca`. Acceptance is checked first, because
+a check that only expects a refusal also passes when memcached refuses every
+client.
+
+**CRD fields tested**:
+- `spec.security.tls.clientAuth` — `optional`, which adds `ssl_verify_mode=1`
+- `spec.security.tls.issuerRef.name` — Names the server CA Issuer, whose CA memcached verifies client certificates against
+
 ---
 
 ## Test Patterns
@@ -1027,21 +1124,28 @@ Security tests require resources to exist before the Memcached CR is applied:
    and the Certificate must reach `Ready=True` before the CR is applied. This
    ensures the TLS Secret exists so the operator can mount it as a volume.
 
+3. **tls-issuer and tls-client-auth** — only the Issuers (and, for
+   tls-client-auth, the CAs and client certificates) are created first. The
+   operator creates the server Certificate after the CR is applied; until
+   cert-manager has written the Secret, the CR reports `Degraded=True` with
+   reason `SecretNotFound` and the pods wait for their volume.
+
 This is implemented as separate Chainsaw steps with `apply` followed by
 `assert` (for the Certificate readiness check) before the CR `apply` step.
 
 ### Spec-Level Assertions (Security Tests)
 
 The SASL test asserts only on Kubernetes resource specs and does not verify
-runtime protocol behavior. The TLS and mTLS tests assert on the same specs and
-also connect to memcached from a client Pod (scenarios 10 and 11). This means:
+runtime protocol behavior. The TLS, mTLS, tls-issuer, and tls-client-auth
+tests assert on specs and also connect to memcached from a client Pod
+(scenarios 10, 11, 26, and 27). This means:
 
 - No step of the SASL test connects to memcached
-- Apart from the client Pods of the TLS and mTLS tests, all assertions target
-  StatefulSet spec (volumes, mounts, args, ports), Service spec (ports), or CR
-  status (conditions)
+- Apart from the client Pods of the TLS tests, all assertions target
+  StatefulSet spec (volumes, mounts, args, ports), Service spec (ports),
+  cert-manager Certificates and Secrets, or CR status (conditions)
 - Tests pass in a kind cluster without any memcached client tools on the host,
-  because the clients of the TLS and mTLS tests run in Pods inside the cluster
+  because the clients of the TLS tests run in Pods inside the cluster
 - Tests complete deterministically within the 120s assert timeout
 
 ---
@@ -1057,7 +1161,7 @@ also connect to memcached from a client Pod (scenarios 10 and 11). This means:
 | REQ-005 | Monitoring toggle: exporter sidecar, ServiceMonitor      | monitoring-toggle       | Container count, port 9150, Service metrics port, ServiceMonitor labels/endpoints, disable removes sidecar and ServiceMonitor |
 | REQ-006 | PDB creation and deletion: minAvailable, selector        | pdb-creation            | PDB spec, selector labels, owner reference, disable removes PDB                                                               |
 | REQ-007 | Graceful rolling update: strategy, preStop, image update | graceful-rolling-update | updateStrategy.type=RollingUpdate, podManagementPolicy=Parallel, preStop hook, new image in pod template                      |
-| REQ-008 | Webhook rejection: invalid CRs rejected                  | webhook-rejection       | Ten invalid CR variants all rejected (memory, PDB, graceful shutdown, SASL, TLS, autoscaling)                                 |
+| REQ-008 | Webhook rejection: invalid CRs rejected                  | webhook-rejection       | Thirteen invalid CR variants all rejected (memory, PDB, graceful shutdown, SASL, TLS, autoscaling)                            |
 | REQ-009 | CR deletion: garbage collection                          | cr-deletion             | StatefulSet, Service, PDB, ServiceMonitor, CR all removed                                                                     |
 | REQ-010 | Makefile integration                                     | All (infrastructure)    | `make test-e2e` runs `chainsaw test`                                                                                          |
 
@@ -1146,6 +1250,16 @@ also connect to memcached from a client Pod (scenarios 10 and 11). This means:
 | Per-pod DNS names resolve inside the cluster                   | server-list   | `getent hosts` for pod 2's name exits 0 from pod 0                                                 |
 | `status.serverList` follows the replica count                  | server-list   | 2 entries, for pods 0 and 1, after patching `spec.replicas` to 2                                   |
 
+### TLS issuerRef and clientAuth E2E Tests
+
+| Requirement                                                                                     | Test Scenario     | Key Assertions                                                                                                             |
+|-------------------------------------------------------------------------------------------------|-------------------|----------------------------------------------------------------------------------------------------------------------------|
+| `issuerRef` yields a Certificate `<name>-tls` that the Memcached controls, and it becomes Ready | tls-issuer        | Certificate `test-issuer-tls` with the managed-by label, controller owner reference, `secretName`, `issuerRef`, Ready=True |
+| A client connects with the issued certificate                                                   | tls-issuer        | Client Pod verifies against `ca.crt` under `test-issuer.<namespace>.svc` and gets `VERSION`                                |
+| Replacing `issuerRef` with `certificateSecretRef` deletes the Certificate and keeps the Secret  | tls-issuer        | Certificate gone, Secret `test-issuer-tls` present, Ready=True                                                             |
+| `clientAuth: optional` verifies a client certificate when one is presented                      | tls-client-auth   | `ssl_verify_mode=1`; no certificate and a server-CA certificate get `VERSION`; an other-CA certificate is refused          |
+| The webhook rejects the new invalid TLS combinations                                            | webhook-rejection | Both references, `enableClientCert` contradicting `clientAuth`, TLS on `memcached:1.4.39`                                  |
+
 ---
 
 ## Known Limitations
@@ -1153,7 +1267,7 @@ also connect to memcached from a client Pod (scenarios 10 and 11). This means:
 | Limitation                                         | Impact                                                                                                                              | Mitigation                                                                                                                 |
 |----------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
 | Pod scheduling time varies                         | Assert timeouts may need adjustment in slow CI                                                                                      | Global assert timeout set to 120s                                                                                          |
-| cert-manager required                              | Webhook and TLS/mTLS tests fail without cert-manager                                                                                | Documented as prerequisite; tests fail clearly with connection refused                                                     |
+| cert-manager required                              | Webhook, TLS/mTLS, tls-issuer, and tls-client-auth tests fail without cert-manager                                                  | Documented as prerequisite; tests fail clearly with connection refused                                                     |
 | ServiceMonitor CRD required                        | monitoring-toggle and cr-deletion tests fail without CRD                                                                            | Documented as prerequisite; Chainsaw reports clear assertion error                                                         |
 | Sequential execution                               | Full suite takes longer than parallel execution                                                                                     | `parallel: 1` avoids resource contention on small clusters                                                                 |
 | No runtime protocol testing for SASL               | The SASL test verifies StatefulSet spec, not actual memcached protocol                                                              | The SASL test stays fast and deterministic. The TLS and mTLS tests connect from a client Pod in the cluster                |

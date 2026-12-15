@@ -16,8 +16,9 @@ helper functions in `internal/controller/secret.go` support this:
    Secret `.data` fields, enabling the reconciler to detect content changes by
    comparing hash values across reconciliation cycles.
 2. **`fetchReferencedSecrets`** — resolves `SASLSpec.CredentialsSecretRef` and
-   `TLSSpec.CertificateSecretRef` from a Memcached CR into actual Secret objects,
-   reporting which Secrets are present and which are missing.
+   the TLS certificate Secret that `TLSSecretName` names from a Memcached CR
+   into actual Secret objects, reporting which Secrets are present and which
+   are missing.
 3. **`mapSecretToMemcached`** — returns a `handler.MapFunc` that maps Secret
    change events to `reconcile.Request`s for Memcached CRs referencing that
    Secret, enabling watch-based re-reconciliation on Secret updates.
@@ -103,9 +104,9 @@ so each read goes to the API server: the cache holds Secrets as metadata only
 ### Resolution Logic
 
 1. **Collect unique names**: Inspect `spec.security.sasl.credentialsSecretRef.name`
-   (when SASL is enabled) and `spec.security.tls.certificateSecretRef.name`
-   (when TLS is enabled). Uses a `map[string]struct{}` to deduplicate — if both
-   refs point to the same Secret name, it is fetched only once.
+   (when SASL is enabled) and `mc.TLSSecretName()` (when `mc.IsTLSEnabled()`).
+   An empty name is skipped. Uses a `map[string]struct{}` to deduplicate — if
+   both refs point to the same Secret name, it is fetched only once.
 2. **Nil-safe checks**: Each level of the spec is nil-checked:
    - `spec.security` nil → no refs collected
    - `spec.security.sasl` nil → SASL ref skipped
@@ -120,18 +121,19 @@ so each read goes to the API server: the cache holds Secrets as metadata only
 
 ### Behavior
 
-| Spec State                      | `found`         | `missing`      | `error`                              |
-|---------------------------------|-----------------|----------------|--------------------------------------|
-| Neither SASL nor TLS enabled    | `nil`           | `nil`          | `nil`                                |
-| `spec.security` is nil          | `nil`           | `nil`          | `nil`                                |
-| SASL enabled, Secret exists     | `[saslSecret]`  | `[]`           | `nil`                                |
-| SASL enabled, Secret missing    | `[]`            | `["sasl-ref"]` | `nil`                                |
-| TLS enabled, Secret exists      | `[tlsSecret]`   | `[]`           | `nil`                                |
-| TLS enabled, Secret missing     | `[]`            | `["tls-ref"]`  | `nil`                                |
-| Both enabled, both exist        | `[sasl, tls]`   | `[]`           | `nil`                                |
-| Both enabled, same Secret name  | `[secret]` (1x) | `[]`           | `nil`                                |
-| Both enabled, SASL missing      | `[tlsSecret]`   | `["sasl-ref"]` | `nil`                                |
-| A read fails with another error | `nil`           | `nil`          | `fetching Secret <ns>/<name>: <err>` |
+| Spec State                                          | `found`         | `missing`        | `error`                              |
+|-----------------------------------------------------|-----------------|------------------|--------------------------------------|
+| Neither SASL nor TLS enabled                        | `nil`           | `nil`            | `nil`                                |
+| `spec.security` is nil                              | `nil`           | `nil`            | `nil`                                |
+| SASL enabled, Secret exists                         | `[saslSecret]`  | `[]`             | `nil`                                |
+| SASL enabled, Secret missing                        | `[]`            | `["sasl-ref"]`   | `nil`                                |
+| TLS enabled, Secret exists                          | `[tlsSecret]`   | `[]`             | `nil`                                |
+| TLS enabled, Secret missing                         | `[]`            | `["tls-ref"]`    | `nil`                                |
+| TLS enabled with `issuerRef`, Secret not issued yet | `[]`            | `["<name>-tls"]` | `nil`                                |
+| Both enabled, both exist                            | `[sasl, tls]`   | `[]`             | `nil`                                |
+| Both enabled, same Secret name                      | `[secret]` (1x) | `[]`             | `nil`                                |
+| Both enabled, SASL missing                          | `[tlsSecret]`   | `["sasl-ref"]`   | `nil`                                |
+| A read fails with another error                     | `nil`           | `nil`            | `fetching Secret <ns>/<name>: <err>` |
 
 ### Relationship to CRD Types
 
@@ -141,10 +143,25 @@ The function reads from these CRD field paths (defined in
 ```text
 spec.security.sasl.credentialsSecretRef.name  → SASLSpec.CredentialsSecretRef
 spec.security.tls.certificateSecretRef.name   → TLSSpec.CertificateSecretRef
+spec.security.tls.issuerRef                   → TLSSpec.IssuerRef
 ```
 
-Both use `corev1.LocalObjectReference`, which contains a single `Name` field.
-The Secret is fetched from the same namespace as the Memcached CR.
+The SASL and TLS references use `corev1.LocalObjectReference`, which contains
+a single `Name` field. The Secret is fetched from the same namespace as the
+Memcached CR.
+
+The TLS Secret name comes from `TLSSecretName`:
+
+| Spec State                                 | `TLSSecretName()`           |
+|--------------------------------------------|-----------------------------|
+| `spec.security` or `spec.security.tls` nil | `""`                        |
+| `issuerRef` set                            | `<name>-tls`                |
+| `issuerRef` nil                            | `certificateSecretRef.name` |
+
+With `issuerRef`, cert-manager writes the Secret `<name>-tls` for the
+Certificate the operator reconciles (see
+[TLS Encryption](tls-encryption.md#cert-manager-certificate)). Until it does,
+the Secret is reported as missing, without an error.
 
 ---
 
@@ -167,7 +184,8 @@ when a Secret is updated (e.g., certificate rotation, credential change).
    namespace using `client.InNamespace`.
 3. **Filter by reference**: For each Memcached CR, check if:
    - `spec.security.sasl.credentialsSecretRef.name` matches the Secret name, OR
-   - `spec.security.tls.certificateSecretRef.name` matches the Secret name.
+   - `mc.TLSSecretName()` matches the Secret name: the `certificateSecretRef`
+     name, or `<name>-tls` when `issuerRef` is set.
 4. **Build requests**: For each matching CR, append a `reconcile.Request` with
    the CR's `NamespacedName`.
 5. **Return**: The list of requests (may be empty if no CRs reference the
@@ -175,15 +193,16 @@ when a Secret is updated (e.g., certificate rotation, credential change).
 
 ### Behavior
 
-| Scenario                               | Result                                  |
-|----------------------------------------|-----------------------------------------|
-| CR's SASL ref matches Secret name      | `reconcile.Request` for that CR         |
-| CR's TLS ref matches Secret name       | `reconcile.Request` for that CR         |
-| No CR references the Secret            | Empty list                              |
-| Multiple CRs reference the same Secret | One `reconcile.Request` per matching CR |
-| CR in different namespace than Secret  | Not matched (namespace-scoped listing)  |
-| CR has nil `spec.security`             | Safely skipped, no panic                |
-| List API call fails                    | Returns `nil`                           |
+| Scenario                                   | Result                                  |
+|--------------------------------------------|-----------------------------------------|
+| CR's SASL ref matches Secret name          | `reconcile.Request` for that CR         |
+| CR's TLS ref matches Secret name           | `reconcile.Request` for that CR         |
+| CR has `issuerRef`, Secret is `<name>-tls` | `reconcile.Request` for that CR         |
+| No CR references the Secret                | Empty list                              |
+| Multiple CRs reference the same Secret     | One `reconcile.Request` per matching CR |
+| CR in different namespace than Secret      | Not matched (namespace-scoped listing)  |
+| CR has nil `spec.security`                 | Safely skipped, no panic                |
+| List API call fails                        | Returns `nil`                           |
 
 ### Namespace Scoping
 
@@ -195,7 +214,8 @@ never evaluated, ensuring correct multi-tenant behavior.
 
 - CRs with nil `spec.security` are skipped without panic.
 - CRs with nil `spec.security.sasl` or `spec.security.tls` are handled — the
-  SASL/TLS ref check is guarded by a nil check on the respective spec.
+  SASL ref check is guarded by a nil check, and `TLSSecretName` returns `""`
+  for a nil `spec.security.tls`.
 
 ---
 
@@ -241,7 +261,10 @@ missing Secrets returned → reconcileStatus sets SecretNotFound condition
 The hash is stored as the `memcached.c5c3.io/secret-hash` pod template
 annotation on the StatefulSet, and the restart trigger as
 `memcached.c5c3.io/restart-trigger`. Changes to either value start a rolling
-update of the StatefulSet, which replaces the pods one at a time. Missing
+update of the StatefulSet, which replaces the pods one at a time. A
+certificate that cert-manager issues or renews for `issuerRef` reaches the
+pods the same way as a Secret the user rotates: the Secret event requeues the
+Memcached, the hash changes, and the StatefulSet rolls. Missing
 Secret names are returned by `reconcileStatefulSet` and
 forwarded to `reconcileStatus`, which sets a `Degraded` condition with reason
 `SecretNotFound`.

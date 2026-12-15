@@ -9,23 +9,29 @@ operator's `ClusterRole`.
 ## MemcachedReconciler Struct
 
 The reconciler struct embeds the controller-runtime client and carries the
-runtime scheme, an event recorder, and an uncached reader:
+runtime scheme, an event recorder, an uncached reader, and whether the
+cert-manager Certificate API was found:
 
 ```go
 type MemcachedReconciler struct {
     client.Client
-    Scheme    *runtime.Scheme
-    Recorder  events.EventRecorder
-    APIReader client.Reader
+    Scheme               *runtime.Scheme
+    Recorder             events.EventRecorder
+    APIReader            client.Reader
+    CertManagerAvailable bool
 }
 ```
 
-| Field       | Type                   | Description                                                                 |
-|-------------|------------------------|-----------------------------------------------------------------------------|
-| `Client`    | `client.Client`        | Embedded controller-runtime client for reading/writing Kubernetes objects   |
-| `Scheme`    | `*runtime.Scheme`      | Runtime scheme for GVK resolution (serialization, deserialization, watches) |
-| `Recorder`  | `events.EventRecorder` | Kubernetes event recorder for emitting events on Memcached CRs              |
-| `APIReader` | `client.Reader`        | Reader that bypasses the cache; `SetupWithManager` sets it when it is nil   |
+| Field                  | Type                   | Description                                                                                                                                                                                                |
+|------------------------|------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Client`               | `client.Client`        | Embedded controller-runtime client for reading/writing Kubernetes objects                                                                                                                                  |
+| `Scheme`               | `*runtime.Scheme`      | Runtime scheme for GVK resolution (serialization, deserialization, watches)                                                                                                                                |
+| `Recorder`             | `events.EventRecorder` | Kubernetes event recorder for emitting events on Memcached CRs                                                                                                                                             |
+| `APIReader`            | `client.Reader`        | Reader that bypasses the cache; `SetupWithManager` sets it when it is nil                                                                                                                                  |
+| `CertManagerAvailable` | `bool`                 | Whether the `cert-manager.io/v1` Certificate API was found; `SetupWithManager` sets it at startup. While it is `false`, a CR with `spec.security.tls.issuerRef` gets no Certificate and reports `Degraded` |
+
+A reconciler that a test builds by hand keeps `CertManagerAvailable` at its
+zero value, `false`, and touches no Certificate.
 
 The struct satisfies the `reconcile.Reconciler` interface by implementing the
 `Reconcile(ctx, ctrl.Request) (ctrl.Result, error)` method.
@@ -55,6 +61,9 @@ if err = (&controller.MemcachedReconciler{
 - `mgr.GetAPIReader()` returns a reader that goes to the API server without
   the cache. The reconciler reads Secret payloads through it, and objects the
   label-filtered cache cannot see (see [Manager Cache](manager-cache.md)).
+
+`main.go` does not set `CertManagerAvailable`; `SetupWithManager` does (see
+[Conditional Certificate Watch](#conditional-certificate-watch)).
 
 ---
 
@@ -117,13 +126,14 @@ func (r *MemcachedReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 ### Watch Types
 
-| Method | Resource Type         | API Group           | Trigger Condition                                                             |
-|--------|-----------------------|---------------------|-------------------------------------------------------------------------------|
-| `For`  | `Memcached`           | `memcached.c5c3.io` | Any create, update, or delete of a Memcached CR                               |
-| `Owns` | `StatefulSet`         | `apps`              | Changes to StatefulSets with an owner reference pointing to a Memcached CR    |
-| `Owns` | `Service`             | (core)              | Changes to Services with an owner reference pointing to a Memcached CR        |
-| `Owns` | `PodDisruptionBudget` | `policy`            | Changes to PDBs with an owner reference pointing to a Memcached CR            |
-| `Owns` | `NetworkPolicy`       | `networking.k8s.io` | Changes to NetworkPolicies with an owner reference pointing to a Memcached CR |
+| Method | Resource Type                 | API Group           | Trigger Condition                                                                                                      |
+|--------|-------------------------------|---------------------|------------------------------------------------------------------------------------------------------------------------|
+| `For`  | `Memcached`                   | `memcached.c5c3.io` | Any create, update, or delete of a Memcached CR                                                                        |
+| `Owns` | `StatefulSet`                 | `apps`              | Changes to StatefulSets with an owner reference pointing to a Memcached CR                                             |
+| `Owns` | `Service`                     | (core)              | Changes to Services with an owner reference pointing to a Memcached CR                                                 |
+| `Owns` | `PodDisruptionBudget`         | `policy`            | Changes to PDBs with an owner reference pointing to a Memcached CR                                                     |
+| `Owns` | `NetworkPolicy`               | `networking.k8s.io` | Changes to NetworkPolicies with an owner reference pointing to a Memcached CR                                          |
+| `Owns` | `Certificate` (metadata only) | `cert-manager.io`   | Changes to Certificates with an owner reference pointing to a Memcached CR; only when `CertManagerAvailable` is `true` |
 
 ### How `For` Works
 
@@ -164,6 +174,33 @@ on all clusters, and creating an `Owns` watch for a non-existent CRD would
 cause `SetupWithManager` to fail. The ServiceMonitor watch is added in MO-0014
 with conditional CRD detection.
 
+### Conditional Certificate Watch
+
+cert-manager is optional as well, so `SetupWithManager` looks up the
+`cert-manager.io/v1` Certificate API once, with
+`certManagerAvailable(mgr.GetRESTMapper())`, before it builds the controller:
+
+| Lookup Result                            | `CertManagerAvailable` | Certificate Watch | Log Line                                                                                                                 |
+|------------------------------------------|------------------------|-------------------|--------------------------------------------------------------------------------------------------------------------------|
+| `cert-manager.io/v1` `Certificate` found | `true`                 | Added             | `cert-manager Certificate API found; reconciling spec.security.tls.issuerRef`                                            |
+| No-match error                           | `false`                | Not added         | `cert-manager Certificate API not found; spec.security.tls.issuerRef will not be reconciled until the operator restarts` |
+| Any other error                          | —                      | —                 | `SetupWithManager` returns `checking for the cert-manager Certificate API: <err>`                                        |
+
+```go
+if available {
+    cert := &metav1.PartialObjectMetadata{}
+    cert.SetGroupVersionKind(certificateGVK)
+    b = b.Owns(cert, builder.OnlyMetadata)
+}
+```
+
+The watch is `Owns` on a `metav1.PartialObjectMetadata` with `certificateGVK`
+and `builder.OnlyMetadata`: the operator imports no cert-manager Go types, and
+the cache holds Certificate metadata only (see
+[Manager Cache](manager-cache.md#certificates)). The lookup runs at startup
+only, so an operator started before cert-manager was installed watches and
+reconciles no Certificate until it restarts.
+
 ---
 
 ## RBAC Markers
@@ -183,6 +220,7 @@ Kubebuilder RBAC markers on the reconciler generate the `ClusterRole` rules in
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 ```
 
@@ -190,18 +228,19 @@ Kubebuilder RBAC markers on the reconciler generate the `ClusterRole` rules in
 
 The markers produce the following rules in `config/rbac/role.yaml`:
 
-| API Group               | Resource                | Verbs                                           | Purpose                           |
-|-------------------------|-------------------------|-------------------------------------------------|-----------------------------------|
-| `memcached.c5c3.io`     | `memcacheds`            | get, list, watch, create, update, patch, delete | Full CRUD on Memcached CRs        |
-| `memcached.c5c3.io`     | `memcacheds/status`     | get, update, patch                              | Status subresource updates        |
-| `memcached.c5c3.io`     | `memcacheds/finalizers` | update                                          | Finalizer management              |
-| `apps`                  | `statefulsets`          | get, list, watch, create, update, patch, delete | Manage Memcached StatefulSets     |
-| `apps`                  | `deployments`           | get, list, watch, delete                        | Delete the legacy Deployment      |
-| (core)                  | `services`              | get, list, watch, create, update, patch, delete | Manage headless Services          |
-| `policy`                | `poddisruptionbudgets`  | get, list, watch, create, update, patch, delete | Manage PodDisruptionBudgets       |
-| `networking.k8s.io`     | `networkpolicies`       | get, list, watch, create, update, patch, delete | Manage NetworkPolicies            |
-| `monitoring.coreos.com` | `servicemonitors`       | get, list, watch, create, update, patch, delete | Manage Prometheus ServiceMonitors |
-| (core)                  | `events`                | create, patch                                   | Emit Kubernetes events            |
+| API Group               | Resource                | Verbs                                           | Purpose                                             |
+|-------------------------|-------------------------|-------------------------------------------------|-----------------------------------------------------|
+| `memcached.c5c3.io`     | `memcacheds`            | get, list, watch, create, update, patch, delete | Full CRUD on Memcached CRs                          |
+| `memcached.c5c3.io`     | `memcacheds/status`     | get, update, patch                              | Status subresource updates                          |
+| `memcached.c5c3.io`     | `memcacheds/finalizers` | update                                          | Finalizer management                                |
+| `apps`                  | `statefulsets`          | get, list, watch, create, update, patch, delete | Manage Memcached StatefulSets                       |
+| `apps`                  | `deployments`           | get, list, watch, delete                        | Delete the legacy Deployment                        |
+| (core)                  | `services`              | get, list, watch, create, update, patch, delete | Manage headless Services                            |
+| `policy`                | `poddisruptionbudgets`  | get, list, watch, create, update, patch, delete | Manage PodDisruptionBudgets                         |
+| `networking.k8s.io`     | `networkpolicies`       | get, list, watch, create, update, patch, delete | Manage NetworkPolicies                              |
+| `monitoring.coreos.com` | `servicemonitors`       | get, list, watch, create, update, patch, delete | Manage Prometheus ServiceMonitors                   |
+| `cert-manager.io`       | `certificates`          | get, list, watch, create, update, patch, delete | Manage the cert-manager Certificate for `issuerRef` |
+| (core)                  | `events`                | create, patch                                   | Emit Kubernetes events                              |
 
 ### Why RBAC Markers Are Added Now
 
@@ -255,14 +294,15 @@ reconciled in MO-0014) are declared in this scaffold because:
 
 **Event-to-reconcile mapping:**
 
-| Event Source        | Event Type           | Reconciled Object       |
-|---------------------|----------------------|-------------------------|
-| Memcached CR        | Create/Update/Delete | The Memcached CR itself |
-| Owned StatefulSet   | Create/Update/Delete | The owning Memcached CR |
-| Owned Service       | Create/Update/Delete | The owning Memcached CR |
-| Owned PDB           | Create/Update/Delete | The owning Memcached CR |
-| Owned NetworkPolicy | Create/Update/Delete | The owning Memcached CR |
-| Unowned StatefulSet | Any                  | (not reconciled)        |
-| Any Deployment      | Any                  | (not reconciled)        |
+| Event Source                     | Event Type           | Reconciled Object       |
+|----------------------------------|----------------------|-------------------------|
+| Memcached CR                     | Create/Update/Delete | The Memcached CR itself |
+| Owned StatefulSet                | Create/Update/Delete | The owning Memcached CR |
+| Owned Service                    | Create/Update/Delete | The owning Memcached CR |
+| Owned PDB                        | Create/Update/Delete | The owning Memcached CR |
+| Owned NetworkPolicy              | Create/Update/Delete | The owning Memcached CR |
+| Owned Certificate (when watched) | Create/Update/Delete | The owning Memcached CR |
+| Unowned StatefulSet              | Any                  | (not reconciled)        |
+| Any Deployment                   | Any                  | (not reconciled)        |
 
 [owner-ref]: https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/
