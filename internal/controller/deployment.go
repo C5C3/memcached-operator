@@ -225,8 +225,28 @@ func buildGracefulShutdown(mc *memcachedv1beta1.Memcached) (*corev1.Lifecycle, *
 	return lifecycle, &terminationGracePeriod
 }
 
+// buildExporterArgs returns the memcached-exporter arguments for the instance's TLS settings,
+// or nil when TLS is not enabled. The exporter does not verify the server certificate: it
+// connects to localhost, which no server certificate has to name, and the connection stays in
+// the pod's network namespace. When ExporterNeedsClientCert is true, it presents the server's
+// own certificate and key.
+func buildExporterArgs(mc *memcachedv1beta1.Memcached) []string {
+	if !mc.IsTLSEnabled() {
+		return nil
+	}
+	args := []string{"--memcached.tls.enable", "--memcached.tls.insecure-skip-verify"}
+	if mc.ExporterNeedsClientCert() {
+		args = append(args,
+			"--memcached.tls.cert-file="+tlsMountPath+"/tls.crt",
+			"--memcached.tls.key-file="+tlsMountPath+"/tls.key",
+		)
+	}
+	return args
+}
+
 // buildExporterContainer returns a memcached-exporter sidecar container when monitoring is enabled,
-// or nil if monitoring is disabled or not configured.
+// or nil if monitoring is disabled or not configured. It mounts the TLS certificates only when
+// ExporterNeedsClientCert is true, so in every other mode the exporter cannot read the private key.
 func buildExporterContainer(mc *memcachedv1beta1.Memcached) *corev1.Container {
 	if !mc.IsMonitoringEnabled() {
 		return nil
@@ -242,10 +262,17 @@ func buildExporterContainer(mc *memcachedv1beta1.Memcached) *corev1.Container {
 		resources = *mc.Spec.Monitoring.ExporterResources
 	}
 
+	var volumeMounts []corev1.VolumeMount
+	if mc.ExporterNeedsClientCert() {
+		volumeMounts = []corev1.VolumeMount{*buildTLSVolumeMount(mc)}
+	}
+
 	return &corev1.Container{
-		Name:      "exporter",
-		Image:     image,
-		Resources: resources,
+		Name:         "exporter",
+		Image:        image,
+		Args:         buildExporterArgs(mc),
+		Resources:    resources,
+		VolumeMounts: volumeMounts,
 		Ports: []corev1.ContainerPort{
 			{
 				Name:          metricsPortName,

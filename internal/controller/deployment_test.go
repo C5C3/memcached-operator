@@ -1345,6 +1345,105 @@ func TestBuildExporterContainer_NilResources(t *testing.T) {
 	}
 }
 
+// exporterTLSCase is one spec.security and what the exporter gets for it.
+type exporterTLSCase struct {
+	name       string
+	security   *memcachedv1beta1.SecuritySpec
+	wantArgs   []string
+	wantMounts []corev1.VolumeMount
+}
+
+// exporterTLSCases covers the instances without TLS and every client authentication mode.
+func exporterTLSCases() []exporterTLSCase {
+	required := memcachedv1beta1.TLSClientAuthRequired
+	tlsArgs := []string{testExporterTLSEnableArg, testExporterTLSSkipVerifyArg}
+	clientCertArgs := []string{
+		testExporterTLSEnableArg, testExporterTLSSkipVerifyArg,
+		testExporterTLSCertFileArg, testExporterTLSKeyFileArg,
+	}
+	clientCertMounts := []corev1.VolumeMount{{Name: "tls-certificates", MountPath: "/etc/memcached/tls", ReadOnly: true}}
+	withTLS := func(tls *memcachedv1beta1.TLSSpec) *memcachedv1beta1.SecuritySpec {
+		return &memcachedv1beta1.SecuritySpec{TLS: tls}
+	}
+
+	return []exporterTLSCase{
+		{name: "security nil"},
+		{name: "tls nil", security: &memcachedv1beta1.SecuritySpec{}},
+		{name: "exporter without TLS", security: withTLS(&memcachedv1beta1.TLSSpec{})},
+		{name: "exporter without TLS, clientAuth required", security: withTLS(&memcachedv1beta1.TLSSpec{ClientAuth: &required})},
+		{
+			name: "exporter with clientAuth unset",
+			security: withTLS(&memcachedv1beta1.TLSSpec{
+				Enabled:              true,
+				CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecret},
+			}),
+			wantArgs: tlsArgs,
+		},
+		{name: "exporter with clientAuth none", security: withTLS(tlsWithClientAuth(memcachedv1beta1.TLSClientAuthNone)), wantArgs: tlsArgs},
+		{name: "exporter with clientAuth optional", security: withTLS(tlsWithClientAuth(memcachedv1beta1.TLSClientAuthOptional)), wantArgs: tlsArgs},
+		{
+			name:       "exporter with clientAuth required",
+			security:   withTLS(tlsWithClientAuth(required)),
+			wantArgs:   clientCertArgs,
+			wantMounts: clientCertMounts,
+		},
+		{
+			name: "exporter with enableClientCert alone",
+			security: withTLS(&memcachedv1beta1.TLSSpec{
+				Enabled:              true,
+				EnableClientCert:     true,
+				CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecret},
+			}),
+			wantArgs:   clientCertArgs,
+			wantMounts: clientCertMounts,
+		},
+	}
+}
+
+// exporterTLSMemcached returns a Memcached with monitoring enabled and spec.security set to security.
+func exporterTLSMemcached(security *memcachedv1beta1.SecuritySpec) *memcachedv1beta1.Memcached {
+	return &memcachedv1beta1.Memcached{
+		ObjectMeta: metav1.ObjectMeta{Name: "exp-tls", Namespace: testDefaultNamespace},
+		Spec: memcachedv1beta1.MemcachedSpec{
+			Monitoring: &memcachedv1beta1.MonitoringSpec{Enabled: true},
+			Security:   security,
+		},
+	}
+}
+
+func TestBuildExporterArgs(t *testing.T) {
+	for _, tt := range exporterTLSCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildExporterArgs(exporterTLSMemcached(tt.security))
+			if !reflect.DeepEqual(got, tt.wantArgs) {
+				t.Errorf("buildExporterArgs()\ngot:  %#v\nwant: %#v", got, tt.wantArgs)
+			}
+		})
+	}
+}
+
+func TestConstructStatefulSet_ExporterTLS(t *testing.T) {
+	for _, tt := range exporterTLSCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			sts := &appsv1.StatefulSet{}
+
+			constructStatefulSet(exporterTLSMemcached(tt.security), sts, "", "")
+
+			containers := sts.Spec.Template.Spec.Containers
+			if len(containers) != 2 || containers[1].Name != testExporterContainer {
+				t.Fatalf("expected the memcached and exporter containers, got %+v", containers)
+			}
+			// DeepEqual tells nil from empty: without TLS the pod template must not change.
+			if got := containers[1].Args; !reflect.DeepEqual(got, tt.wantArgs) {
+				t.Errorf("exporter args\ngot:  %#v\nwant: %#v", got, tt.wantArgs)
+			}
+			if got := containers[1].VolumeMounts; !reflect.DeepEqual(got, tt.wantMounts) {
+				t.Errorf("exporter volume mounts\ngot:  %#v\nwant: %#v", got, tt.wantMounts)
+			}
+		})
+	}
+}
+
 func TestConstructStatefulSet_MonitoringEnabled(t *testing.T) {
 	mc := &memcachedv1beta1.Memcached{
 		ObjectMeta: metav1.ObjectMeta{Name: "mon-on", Namespace: testDefaultNamespace},

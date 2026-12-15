@@ -460,6 +460,17 @@ func (mc *Memcached) IsMonitoringEnabled() bool {
 	return mc.Spec.Monitoring != nil && mc.Spec.Monitoring.Enabled
 }
 
+// ExporterNeedsClientCert returns true when the exporter sidecar must present a client
+// certificate to memcached: monitoring and TLS are enabled, and ClientAuthMode is
+// "required". With "optional" it returns false, because memcached admits a client that
+// presents no certificate and refuses a certificate that does not allow client
+// authentication.
+func (mc *Memcached) ExporterNeedsClientCert() bool {
+	return mc.IsMonitoringEnabled() &&
+		mc.IsTLSEnabled() &&
+		mc.Spec.Security.TLS.ClientAuthMode() == TLSClientAuthRequired
+}
+
 // IsServiceMonitorEnabled returns true when monitoring is enabled and a ServiceMonitor
 // sub-section is present in the CR spec.
 func (mc *Memcached) IsServiceMonitorEnabled() bool {
