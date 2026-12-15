@@ -335,6 +335,71 @@ func TestCRDSchemaValidationMarkers(t *testing.T) {
 	})
 }
 
+// enumStrings returns the enum values of prop as strings.
+func enumStrings(t *testing.T, prop *apiextensionsv1.JSONSchemaProps) []string {
+	t.Helper()
+	values := make([]string, len(prop.Enum))
+	for i, e := range prop.Enum {
+		if err := json.Unmarshal(e.Raw, &values[i]); err != nil {
+			t.Fatalf("failed to unmarshal enum value: %v", err)
+		}
+	}
+	return values
+}
+
+// defaultString returns the default of prop as a string, or "" when it has none.
+func defaultString(t *testing.T, prop *apiextensionsv1.JSONSchemaProps) string {
+	t.Helper()
+	if prop.Default == nil {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(prop.Default.Raw, &s); err != nil {
+		t.Fatalf("failed to unmarshal default: %v", err)
+	}
+	return s
+}
+
+// TestCRDSchemaTLSIssuerRefAndClientAuth verifies that both served versions carry
+// spec.security.tls.issuerRef and spec.security.tls.clientAuth with the same schema.
+func TestCRDSchemaTLSIssuerRefAndClientAuth(t *testing.T) {
+	crd := loadCRD(t)
+	for _, version := range []string{"v1alpha1", "v1beta1"} {
+		t.Run(version, func(t *testing.T) {
+			v := findVersion(t, crd, version)
+			if v.Schema == nil || v.Schema.OpenAPIV3Schema == nil {
+				t.Fatal("CRD version has no OpenAPIV3Schema")
+			}
+			schema := v.Schema.OpenAPIV3Schema
+
+			issuerRef := getNestedProperty(t, schema, "spec", "security", "tls", "issuerRef")
+			if len(issuerRef.Required) != 1 || issuerRef.Required[0] != "name" {
+				t.Errorf("issuerRef required = %v, want [name]", issuerRef.Required)
+			}
+			name := getNestedProperty(t, issuerRef, "name")
+			if name.MinLength == nil || *name.MinLength != 1 {
+				t.Errorf("issuerRef.name minLength = %v, want 1", name.MinLength)
+			}
+			if got := defaultString(t, getNestedProperty(t, issuerRef, "kind")); got != "Issuer" {
+				t.Errorf("issuerRef.kind default = %q, want %q", got, "Issuer")
+			}
+			if got := defaultString(t, getNestedProperty(t, issuerRef, "group")); got != "cert-manager.io" {
+				t.Errorf("issuerRef.group default = %q, want %q", got, "cert-manager.io")
+			}
+
+			clientAuth := getNestedProperty(t, schema, "spec", "security", "tls", "clientAuth")
+			if clientAuth.Type != "string" {
+				t.Errorf("clientAuth type = %q, want string", clientAuth.Type)
+			}
+			got := enumStrings(t, clientAuth)
+			want := []string{"none", "optional", "required"}
+			if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+				t.Errorf("clientAuth enum = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestCRDSchemaDefaultValues(t *testing.T) {
 	crd := loadCRD(t)
 	schema := getVersionSchema(t, crd)
