@@ -158,6 +158,10 @@ func TestDocumentationYAMLExamples(t *testing.T) {
 			if memcached.Spec.Replicas != nil && *memcached.Spec.Replicas < 0 {
 				t.Errorf("spec.replicas is negative: %d", *memcached.Spec.Replicas)
 			}
+
+			if memcached.IsMonitoringEnabled() && memcached.IsSASLEnabled() {
+				t.Error("example enables monitoring and SASL together: memcached-exporter cannot authenticate to memcached")
+			}
 		})
 	}
 

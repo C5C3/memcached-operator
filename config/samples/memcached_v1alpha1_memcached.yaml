@@ -45,7 +45,8 @@ spec:
       capabilities:
         drop:
           - ALL
-    # SASL authentication (optional):
+    # SASL authentication (optional, not together with monitoring.enabled: true,
+    # because memcached-exporter cannot authenticate to memcached):
     # sasl:
     #   enabled: true
     #   credentialsSecretRef:

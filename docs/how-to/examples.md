@@ -311,7 +311,7 @@ spec:
 
 ## 6. Full Production
 
-A comprehensive production configuration combining HA, monitoring, TLS, SASL, NetworkPolicy, custom security contexts, and resource limits.
+A comprehensive production configuration combining HA, monitoring, TLS, NetworkPolicy, custom security contexts, and resource limits.
 
 ```yaml
 apiVersion: memcached.c5c3.io/v1beta1
@@ -380,10 +380,6 @@ spec:
           - ALL
       seccompProfile:
         type: RuntimeDefault
-    sasl:
-      enabled: true
-      credentialsSecretRef:
-        name: memcached-prod-sasl
     tls:
       enabled: true
       certificateSecretRef:
@@ -416,12 +412,6 @@ spec:
 **Prerequisites:**
 
 ```bash
-# Create SASL credentials
-echo -n "cache-user:strong-password-here" > password-file
-kubectl create secret generic memcached-prod-sasl -n cache \
-  --from-file=password-file=password-file
-rm password-file
-
 # Create TLS certificates
 kubectl create secret tls memcached-prod-tls -n cache \
   --cert=tls.crt --key=tls.key
@@ -429,7 +419,7 @@ kubectl create secret tls memcached-prod-tls -n cache \
 
 **Resources created:**
 
-- **StatefulSet** `memcached-production` -- 5 replicas, 2 containers per pod (memcached + exporter), SASL + TLS volume mounts, soft anti-affinity, topology spread, graceful shutdown, full security contexts
+- **StatefulSet** `memcached-production` -- 5 replicas, 2 containers per pod (memcached + exporter), TLS volume mount on the memcached container, soft anti-affinity, topology spread, graceful shutdown, full security contexts
 - **Service** `memcached-production` -- headless Service with ports 11211 and 9150
 - **PodDisruptionBudget** `memcached-production` -- `maxUnavailable: 1`
 - **ServiceMonitor** `memcached-production` -- scrapes port 9150 every 15s
@@ -477,10 +467,6 @@ spec:
         release: prometheus
       interval: 30s
   security:
-    sasl:
-      enabled: true
-      credentialsSecretRef:
-        name: keystone-memcached-sasl
     networkPolicy:
       enabled: true
       allowedSources:
@@ -504,20 +490,9 @@ spec:
 - **Headless Service** -- The operator always creates a headless Service (`clusterIP: None`). pymemcache discovers individual pod IPs by resolving the Service DNS name (`keystone-cache.openstack.svc.cluster.local`), which returns A records for each ready pod.
 - **`maxItemSize: "2m"`** -- Keystone tokens (especially Fernet tokens with large service catalogs) can exceed the default 1 MB item size limit.
 - **`maxMemoryMB: 256`** -- Sufficient for most Keystone deployments. Token TTLs are typically short (hours), so the working set stays bounded.
-- **SASL authentication** -- Protects the cache from unauthorized access by other workloads in the namespace.
 - **NetworkPolicy** -- Restricts ingress to `keystone` pods and Prometheus. This prevents other OpenStack services in the namespace from directly accessing the Keystone cache.
 - **`service.annotations`** -- The `tolerate-unready-endpoints` annotation ensures that during rolling updates, Keystone clients can still resolve DNS for pods that are terminating but still serving traffic (within the graceful shutdown window).
 - **`gracefulShutdown.preStopDelaySeconds: 5`** -- A shorter delay than the HA example because Keystone token cache misses are recoverable (Keystone simply revalidates the token).
-
-**Prerequisites:**
-
-```bash
-# Create SASL credentials for Keystone
-echo -n "keystone:keystone-cache-password" > password-file
-kubectl create secret generic keystone-memcached-sasl -n openstack \
-  --from-file=password-file=password-file
-rm password-file
-```
 
 **Keystone configuration** (`keystone.conf`):
 
@@ -552,7 +527,7 @@ The paths are where the files are mounted into the Keystone pod. `keystone-cache
 
 **Resources created:**
 
-- **StatefulSet** `keystone-cache` -- 3 replicas with SASL volume mount, soft anti-affinity, graceful shutdown
+- **StatefulSet** `keystone-cache` -- 3 replicas, 2 containers per pod (memcached + exporter), soft anti-affinity, graceful shutdown
 - **Service** `keystone-cache` -- headless Service with ports 11211 and 9150, custom annotations
 - **PodDisruptionBudget** `keystone-cache` -- `maxUnavailable: 1`
 - **ServiceMonitor** `keystone-cache` -- scrapes metrics port every 30s
