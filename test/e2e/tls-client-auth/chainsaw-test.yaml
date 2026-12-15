@@ -1,0 +1,45 @@
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: tls-client-auth
+spec:
+  description: >
+    Verify that clientAuth: optional with an issuerRef to a CA Issuer projects ca.crt and
+    adds ssl_ca_cert with ssl_verify_mode=1, and that memcached then answers a client
+    without a certificate and a client with a certificate from the server's CA, and
+    refuses the handshake of a client with a certificate from another CA.
+  timeouts:
+    apply: 30s
+    assert: 120s
+    delete: 30s
+  steps:
+    - name: create-cert-manager-resources
+      try:
+        - apply:
+            file: 00-cert-manager.yaml
+    - name: assert-certificates-ready
+      try:
+        - assert:
+            file: 00-assert-certificates-ready.yaml
+    - name: create-memcached-cr
+      try:
+        - apply:
+            file: 01-memcached.yaml
+    - name: assert-statefulset-client-auth
+      try:
+        - assert:
+            file: 01-assert-statefulset.yaml
+    - name: assert-status-ready
+      try:
+        - assert:
+            file: 01-assert-status.yaml
+    - name: connect-clients
+      try:
+        - apply:
+            file: 02-client.yaml
+        - assert:
+            file: 02-assert-client.yaml
+      catch:
+        - podLogs:
+            name: test-client-auth-client

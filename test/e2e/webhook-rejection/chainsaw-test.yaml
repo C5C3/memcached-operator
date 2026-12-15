@@ -8,8 +8,10 @@ spec:
     Verify that the validating webhook rejects invalid Memcached CRs:
     memory limit too low, PDB with both/neither minAvailable and maxUnavailable,
     PDB minAvailable >= replicas, graceful shutdown with invalid timing,
-    security features without secret refs, and autoscaling validation
-    (REQ-005, REQ-006, REQ-007, REQ-008, REQ-009).
+    security features without secret refs, autoscaling validation
+    (REQ-005, REQ-006, REQ-007, REQ-008, REQ-009), and TLS with both issuerRef and
+    certificateSecretRef, with enableClientCert contradicting clientAuth, and on a
+    memcached image too old for TLS.
   timeouts:
     apply: 30s
     assert: 120s
@@ -85,3 +87,27 @@ spec:
             expect:
               - check:
                   ($error != null): true
+    - name: reject-tls-issuer-and-secret-ref
+      try:
+        - apply:
+            file: 10-invalid-tls-issuer-and-secret.yaml
+            expect:
+              - check:
+                  ($error != null): true
+                  (contains($error, 'issuerRef and certificateSecretRef.name are mutually exclusive')): true
+    - name: reject-client-auth-contradicting-enable-client-cert
+      try:
+        - apply:
+            file: 11-invalid-client-auth-contradiction.yaml
+            expect:
+              - check:
+                  ($error != null): true
+                  (contains($error, 'contradicts enableClientCert')): true
+    - name: reject-tls-on-old-memcached-image
+      try:
+        - apply:
+            file: 12-invalid-tls-old-image.yaml
+            expect:
+              - check:
+                  ($error != null): true
+                  (contains($error, 'TLS needs memcached 1.5.13 or later')): true

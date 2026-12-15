@@ -1,0 +1,39 @@
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: test-client-auth
+spec:
+  template:
+    spec:
+      volumes:
+        - name: tls-certificates
+          secret:
+            secretName: test-client-auth-tls
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+              - key: ca.crt
+                path: ca.crt
+      containers:
+        - name: memcached
+          args:
+            - "-m"
+            - "64"
+            - "-c"
+            - "1024"
+            - "-t"
+            - "4"
+            - "-I"
+            - "1m"
+            - "-Z"
+            - "-o"
+            - "ssl_chain_cert=/etc/memcached/tls/tls.crt"
+            - "-o"
+            - "ssl_key=/etc/memcached/tls/tls.key"
+            - "-o"
+            - "ssl_ca_cert=/etc/memcached/tls/ca.crt"
+            - "-o"
+            - "ssl_verify_mode=1"
