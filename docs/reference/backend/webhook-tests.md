@@ -101,9 +101,10 @@ Standard Go `testing.T` tests with table-driven test patterns calling
 | `TestValidateDelete_InvalidCRStillDeletes`                | REQ-010 | CR with multiple violations can still be deleted; no warnings                                                                                                                                                                                                                                                                  |
 | `TestValidateTLS` (table-driven, 15 cases)                | —       | `validateTLS` path, type, detail: one source (pass), neither (Required), both (Invalid at `issuerRef`), `enableClientCert` with `clientAuth` `none` or `optional` (Invalid at `clientAuth`, TLS on or off), with `required` or unset (pass), unsupported image (Invalid at `spec.image` if TLS on), nil security or TLS (pass) |
 | `TestTLSImageSupport` (table-driven, 18 cases)            | —       | `tlsImageSupport` verdict and version: tags `1.4.39`, `1.5.12`, `1.5.12-alpine`, `0.9` unsupported; `1.5.13`, `1.6`, `1.6.45-alpine`, `v1.6.39` behind a registry port, `1.10.0`, `2.0` supported; no tag, `latest`, `1.5`, a registry port without tag, digests, `cache-build:0.3.1`, `""` unknown                            |
-| `TestValidationWarnings` (table-driven, 9 cases)          | —       | No warning for nil security or TLS, a CR without `enableClientCert`, a nil image, an unsupported image, or an unknown image with TLS disabled; the deprecation warning for `enableClientCert`; the image warning for an unknown image with TLS on; both, deprecation first                                                     |
+| `TestValidationWarnings` (table-driven, 20 cases)         | —       | No warning for nil security or TLS, a nil or unsupported image, or an unknown image without TLS; each warning alone and all four in order; the SASL warning only when the old and the new object have both features; no certificate warning with `issuerRef`, `optional`, monitoring disabled, or no Secret name               |
 | `TestValidateCreateAndUpdate_ReturnTLSWarnings`           | —       | `ValidateCreate` and `ValidateUpdate` return the image warning for `memcached:latest` with TLS enabled and no error                                                                                                                                                                                                            |
 | `TestValidateCreate_TLSImage`                             | —       | TLS on `memcached:1.4.39` is rejected with `spec.image` and `1.5.13` in the error; that image with TLS disabled, and a nil image with TLS enabled, are admitted without a warning                                                                                                                                              |
+| `TestValidateMonitoringWithSASL`                          | —       | `ValidateCreate` rejects both features with one Invalid error at `spec.monitoring.enabled` and no warning, with and without TLS, and admits each alone; `ValidateUpdate` rejects both when the old object had neither, one, or is nil, admits them with the warning when it had both, and still applies the other rules        |
 
 ---
 
@@ -143,6 +144,7 @@ Kubernetes admission chain (not just the function directly).
 | `rejects issuerRef together with certificateSecretRef` | —               | Create returns error containing `spec.security.tls.issuerRef` and `issuerRef and certificateSecretRef.name are mutually exclusive` |
 | `rejects clientAuth that contradicts enableClientCert` | —               | Create returns error containing `spec.security.tls.clientAuth` and `clientAuth "optional" contradicts enableClientCert: true`      |
 | `rejects TLS on a memcached image without TLS support` | —               | Create with `memcached:1.4.39` returns error containing `spec.image` and `TLS needs memcached 1.5.13 or later`                     |
+| `rejects monitoring with SASL`                         | —               | Create returns error containing `spec.monitoring.enabled` and `memcached-exporter cannot authenticate to memcached`                |
 | `rejects graceful shutdown timing violation`           | REQ-009         | Create returns error containing `spec.highAvailability.gracefulShutdown.terminationGracePeriodSeconds`                             |
 | `accepts valid CR with all features`                   | REQ-006–REQ-010 | Fully valid CR with all features succeeds                                                                                          |
 | `minimal CR passes after defaulting`                   | REQ-001         | Minimal empty-spec CR accepted because defaults fill values                                                                        |
@@ -195,6 +197,7 @@ by the validating webhook using `expect` with `($error != null): true`.
 | `10-invalid-tls-issuer-and-secret.yaml`     | TLS enabled with both issuerRef and certificateSecretRef.name |
 | `11-invalid-client-auth-contradiction.yaml` | enableClientCert: true with clientAuth: optional              |
 | `12-invalid-tls-old-image.yaml`             | TLS enabled on image memcached:1.4.39                         |
+| `13-invalid-monitoring-with-sasl.yaml`      | Monitoring and SASL both enabled                              |
 
 ### Steps
 
@@ -210,6 +213,7 @@ by the validating webhook using `expect` with `($error != null): true`.
 | reject-tls-issuer-and-secret-ref                    | 10-invalid-tls-issuer-and-secret.yaml     | `$error != null`, error contains `issuerRef and certificateSecretRef.name are mutually exclusive` |
 | reject-client-auth-contradicting-enable-client-cert | 11-invalid-client-auth-contradiction.yaml | `$error != null`, error contains `contradicts enableClientCert`                                   |
 | reject-tls-on-old-memcached-image                   | 12-invalid-tls-old-image.yaml             | `$error != null`, error contains `TLS needs memcached 1.5.13 or later`                            |
+| reject-monitoring-with-sasl                         | 13-invalid-monitoring-with-sasl.yaml      | `$error != null`, error contains `memcached-exporter cannot authenticate to memcached`            |
 
 ---
 

@@ -359,15 +359,21 @@ func constructCertificate(mc *Memcached, cert *unstructured.Unstructured) error
 
 Sets the desired state on the Certificate:
 
-| Certificate Field      | Value                                                          |
-|------------------------|----------------------------------------------------------------|
-| `metadata.labels`      | `labelsForMemcached(name)`; replaces the labels the object had |
-| `spec.secretName`      | `TLSSecretName()`, which is `<name>-tls`                       |
-| `spec.dnsNames`        | `certificateDNSNames(name, namespace)`                         |
-| `spec.issuerRef.name`  | `issuerRef.name`                                               |
-| `spec.issuerRef.kind`  | `issuerRef.kind`, or `Issuer` when empty                       |
-| `spec.issuerRef.group` | `issuerRef.group`, or `cert-manager.io` when empty             |
-| `spec.usages`          | `digital signature`, `key encipherment`, `server auth`         |
+| Certificate Field      | Value                                                                                                                |
+|------------------------|----------------------------------------------------------------------------------------------------------------------|
+| `metadata.labels`      | `labelsForMemcached(name)`; replaces the labels the object had                                                       |
+| `spec.secretName`      | `TLSSecretName()`, which is `<name>-tls`                                                                             |
+| `spec.dnsNames`        | `certificateDNSNames(name, namespace)`                                                                               |
+| `spec.issuerRef.name`  | `issuerRef.name`                                                                                                     |
+| `spec.issuerRef.kind`  | `issuerRef.kind`, or `Issuer` when empty                                                                             |
+| `spec.issuerRef.group` | `issuerRef.group`, or `cert-manager.io` when empty                                                                   |
+| `spec.usages`          | `digital signature`, `key encipherment`, `server auth`, and `client auth` with monitoring and `clientAuth: required` |
+
+With monitoring and `clientAuth: required` the exporter sidecar presents this
+certificate as its client certificate, and memcached refuses a client
+certificate without `client auth`. When the usages change, cert-manager
+reissues the certificate, and the new Secret content makes the StatefulSet
+replace its pods.
 
 It sets each field with `unstructured.SetNestedField` or
 `unstructured.SetNestedStringSlice`, so a field it does not set, such as
@@ -477,13 +483,17 @@ In `constructStatefulSet`, TLS configuration is applied as follows:
 | `spec.security.tls.clientAuth: optional`                       | Container args include `-o ssl_ca_cert` and `-o ssl_verify_mode=1`; volume includes `ca.crt` item |
 | `spec.security.tls.clientAuth: required` or `enableClientCert` | Container args include `-o ssl_ca_cert` and `-o ssl_verify_mode=2`; volume includes `ca.crt` item |
 
+With monitoring enabled, the `exporter` container also gets arguments for TLS;
+see [Exporter Sidecar Injection](exporter-sidecar-injection.md#tls).
+
 Container ports, with and without TLS:
 
 | Port  | Name        | Protocol |
 |-------|-------------|----------|
 | 11211 | `memcached` | TCP      |
 
-Volume mount on the `memcached` container:
+Volume mount on the `memcached` container, and on the `exporter` container with
+monitoring and `clientAuth: required`:
 
 | Name               | Mount Path           | Read-Only |
 |--------------------|----------------------|-----------|
@@ -726,27 +736,29 @@ Service has only the `memcached` port (11211/TCP).
 
 ## Runtime Behavior
 
-| Action                                                                     | Result                                                                                     |
-|----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
-| Enable TLS (`enabled: true`)                                               | `-Z` and `ssl_*` args added; TLS volume and mount added                                    |
-| Plaintext client connects to a TLS-enabled pod                             | Connection reset                                                                           |
-| Client without a certificate connects to a pod with `clientAuth: required` | Refused with the TLS alert `certificate required` (`handshake failure` under TLS 1.2)      |
-| Client without a certificate connects to a pod with `clientAuth: optional` | Accepted                                                                                   |
-| Client with a certificate that `ca.crt` does not verify connects           | Refused with the TLS alert `unknown ca`, with `clientAuth` `optional` or `required`        |
-| Set `clientAuth: optional`                                                 | `-o ssl_ca_cert` and `-o ssl_verify_mode=1` args added; `ca.crt` included in volume items  |
-| Set `clientAuth: required` or `enableClientCert: true`                     | `-o ssl_ca_cert` and `-o ssl_verify_mode=2` args added; `ca.crt` included in volume items  |
-| Change `certificateSecretRef`                                              | StatefulSet updated with new Secret reference                                              |
-| Set `issuerRef`                                                            | Certificate `<name>-tls` created; the volume names the Secret `<name>-tls`                 |
-| Set `issuerRef` while cert-manager was not found at startup                | No Certificate; `Degraded=True` with reason `CertManagerNotAvailable`                      |
-| Certificate created, Secret not issued yet                                 | `Degraded=True` with reason `SecretNotFound`; pods wait for the Secret volume              |
-| cert-manager renews the certificate                                        | Secret hash changes; the StatefulSet replaces its pods one at a time                       |
-| Remove `issuerRef`, or disable TLS while `issuerRef` is set                | Certificate deleted when the Memcached controls it; the Secret stays                       |
-| Certificate `<name>-tls` exists that the Memcached does not control        | With `issuerRef`: reconcile fails, `Warning` event `AlreadyExists`, Certificate left alone |
-| Disable TLS (`enabled: false`)                                             | All TLS args, volume, and mount removed from StatefulSet                                   |
-| Remove `spec.security.tls`                                                 | Same as disabled — all TLS artifacts removed                                               |
-| Enable TLS + SASL                                                          | Both feature sets coexist: separate volumes, mounts, and args                              |
-| Reconcile twice with same spec                                             | No StatefulSet, Service, or Certificate update (idempotent)                                |
-| External drift (manual removal)                                            | Corrected on next reconciliation cycle                                                     |
+| Action                                                                     | Result                                                                                                         |
+|----------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|
+| Enable TLS (`enabled: true`)                                               | `-Z` and `ssl_*` args added; TLS volume and mount added                                                        |
+| Plaintext client connects to a TLS-enabled pod                             | Connection reset                                                                                               |
+| Client without a certificate connects to a pod with `clientAuth: required` | Refused with the TLS alert `certificate required` (`handshake failure` under TLS 1.2)                          |
+| Client without a certificate connects to a pod with `clientAuth: optional` | Accepted                                                                                                       |
+| Client with a certificate that `ca.crt` does not verify connects           | Refused with the TLS alert `unknown ca`, with `clientAuth` `optional` or `required`                            |
+| Set `clientAuth: optional`                                                 | `-o ssl_ca_cert` and `-o ssl_verify_mode=1` args added; `ca.crt` included in volume items                      |
+| Set `clientAuth: required` or `enableClientCert: true`                     | `-o ssl_ca_cert` and `-o ssl_verify_mode=2` args added; `ca.crt` included in volume items                      |
+| Change `certificateSecretRef`                                              | StatefulSet updated with new Secret reference                                                                  |
+| Set `issuerRef`                                                            | Certificate `<name>-tls` created; the volume names the Secret `<name>-tls`                                     |
+| Set `issuerRef` while cert-manager was not found at startup                | No Certificate; `Degraded=True` with reason `CertManagerNotAvailable`                                          |
+| Certificate created, Secret not issued yet                                 | `Degraded=True` with reason `SecretNotFound`; pods wait for the Secret volume                                  |
+| cert-manager renews the certificate                                        | Secret hash changes; the StatefulSet replaces its pods one at a time                                           |
+| Remove `issuerRef`, or disable TLS while `issuerRef` is set                | Certificate deleted when the Memcached controls it; the Secret stays                                           |
+| Certificate `<name>-tls` exists that the Memcached does not control        | With `issuerRef`: reconcile fails, `Warning` event `AlreadyExists`, Certificate left alone                     |
+| Disable TLS (`enabled: false`)                                             | All TLS args, volume, and mount removed from StatefulSet                                                       |
+| Remove `spec.security.tls`                                                 | Same as disabled — all TLS artifacts removed                                                                   |
+| Enable TLS with monitoring                                                 | The exporter connects over TLS and does not verify the server certificate                                      |
+| Set `clientAuth: required` with monitoring                                 | The exporter mounts the TLS volume and presents `tls.crt`; with `issuerRef` the Certificate gets `client auth` |
+| Enable TLS + SASL                                                          | Both feature sets coexist: separate volumes, mounts, and args                                                  |
+| Reconcile twice with same spec                                             | No StatefulSet, Service, or Certificate update (idempotent)                                                    |
+| External drift (manual removal)                                            | Corrected on next reconciliation cycle                                                                         |
 
 Each change to the pod template makes the StatefulSet replace its pods one at a
 time with a rolling update.

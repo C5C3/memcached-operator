@@ -376,15 +376,19 @@ after verbosity flags and before `extraArgs`:
 
 ### Integration with constructStatefulSet
 
-The SASL volume mount is added **only** to the `memcached` container. When
-monitoring is enabled, the `exporter` sidecar does **not** receive the SASL
-volume mount. SASL coexists with all other features:
+The SASL volume mount is added **only** to the `memcached` container.
+memcached-exporter cannot authenticate to memcached, so the validating webhook
+rejects a CR that enables monitoring and SASL together (see
+[Validation Webhook](validation-webhook.md#monitoring-with-sasl)). On an
+instance that already has both, the `exporter` sidecar stays, without the SASL
+volume mount, and reports `memcached_up 0`. SASL coexists with all other
+features:
 
 | Feature                    | Interaction                                                    |
 |----------------------------|----------------------------------------------------------------|
 | Pod security context       | SASL volume/mount added alongside pod-level security settings  |
 | Container security context | SASL mount present on the same container with security context |
-| Monitoring sidecar         | Exporter container does **not** get the SASL volume mount      |
+| Monitoring sidecar         | Rejected by the webhook, unless the instance already had both  |
 | Graceful shutdown          | Lifecycle preStop hook coexists with SASL volume mount         |
 | Extra args                 | `-Y` flag appears before `extraArgs` in argument list          |
 

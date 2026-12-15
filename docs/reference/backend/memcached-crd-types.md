@@ -206,7 +206,8 @@ Defines the observed state of a Memcached cluster, updated by the reconciler via
 
 ## Full Example
 
-A fully-specified Memcached CR demonstrating all available fields:
+A Memcached CR that demonstrates the available fields. SASL is commented out,
+because it cannot be combined with monitoring:
 
 ```yaml
 apiVersion: memcached.c5c3.io/v1alpha1
@@ -270,10 +271,12 @@ spec:
     containerSecurityContext:
       runAsUser: 11211
       allowPrivilegeEscalation: false
-    sasl:
-      enabled: true
-      credentialsSecretRef:
-        name: memcached-sasl-credentials
+    # SASL excludes monitoring.enabled: true, because memcached-exporter cannot
+    # authenticate to memcached. To use SASL, disable monitoring.
+    # sasl:
+    #   enabled: true
+    #   credentialsSecretRef:
+    #     name: memcached-sasl-credentials
     tls:
       enabled: true
       certificateSecretRef:

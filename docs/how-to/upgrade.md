@@ -472,6 +472,75 @@ runs:
 - Replace `clientAuth: required` with `enableClientCert: true`. The previous
   release has no `optional` mode.
 
+## Upgrading to the exporter over TLS
+
+Up to v0.8.0 the memcached-exporter sidecar connected to memcached in
+plaintext and without credentials. On an instance with TLS or SASL it reported
+`memcached_up 0`, while the CR was `Ready=True`. The exporter now uses TLS on
+instances with TLS, and the webhook rejects monitoring together with SASL. The
+CRD schema and all RBAC rules stay the same for this change.
+
+### Instances with TLS and monitoring restart
+
+The exporter container of these instances gets arguments for TLS, so the
+StatefulSet replaces their pods one at a time, and each replaced pod starts
+with an empty cache. Instances without TLS or without monitoring do not
+restart.
+
+An instance with `issuerRef` and `clientAuth: required` can restart a second
+time. Its Certificate gets the usage `client auth`, cert-manager reissues the
+certificate, and the new Secret content changes the pod template again. Until
+the pods run with the new certificate, the exporter reports `memcached_up 0`.
+
+With `certificateSecretRef` and `clientAuth: required`, check that your
+certificate allows client authentication (see
+[Client certificates](tls-clients.md#client-certificates)).
+
+### TLS needs memcached-exporter v0.11.1
+
+An `exporterImage` older than v0.11.1 does not know the TLS flags. On an
+instance with TLS that exporter exits with
+`unknown long flag '--memcached.tls.enable'`, and its pod crash-loops. Each
+restart of the exporter makes the pod ready for a moment, so the StatefulSet
+can go on to the next pod until no pod of the instance stays ready. List the
+exporter images of the instances with TLS and monitoring, and raise the old
+ones before the upgrade:
+
+```bash
+kubectl get memcacheds.memcached.c5c3.io -A -o json | jq -r '.items[]
+  | select(.spec.monitoring.enabled and .spec.security.tls.enabled)
+  | "\(.metadata.namespace)/\(.metadata.name) \(.spec.monitoring.exporterImage)"'
+```
+
+The default image, `prom/memcached-exporter:v0.15.4`, supports the flags.
+
+### Monitoring together with SASL is rejected
+
+memcached-exporter cannot authenticate to memcached. The webhook now rejects a
+new CR that enables both, and an update that introduces the combination:
+
+```text
+spec.monitoring.enabled: Invalid value: true: monitoring cannot be combined with spec.security.sasl: memcached-exporter cannot authenticate to memcached, so it would report no metrics; disable one of the two
+```
+
+An instance that already has both keeps running and can still be updated. Each
+update returns a warning, which `kubectl` prints as a `Warning:` line.
+Recreating a deleted CR, also from a backup, is a create and is rejected. List
+the affected instances and disable one of the two:
+
+```bash
+kubectl get memcacheds.memcached.c5c3.io -A -o json | jq -r '.items[]
+  | select(.spec.monitoring.enabled and .spec.security.sasl.enabled)
+  | "\(.metadata.namespace)/\(.metadata.name)"'
+```
+
+### Rolling back stops the metrics again
+
+After a rollback to the previous release, the exporter loses the arguments for
+TLS. The instances with TLS and monitoring restart again, one pod at a time
+with an empty cache, and report `memcached_up 0` as before. No stored data
+changes.
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may
