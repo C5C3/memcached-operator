@@ -1,0 +1,49 @@
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: exporter-tls
+spec:
+  description: >
+    Verify that the exporter sidecar of an instance with TLS connects to memcached over
+    TLS, and that with clientAuth: required it presents the server's certificate, which
+    the operator then requests with the usage client auth. A Pod scrapes both exporters
+    and needs memcached_up 1 from each.
+  timeouts:
+    apply: 30s
+    assert: 120s
+    delete: 30s
+  steps:
+    - name: create-cert-manager-resources
+      try:
+        - apply:
+            file: 00-cert-manager.yaml
+    - name: assert-ca-ready
+      try:
+        - assert:
+            file: 00-assert-ca-ready.yaml
+    - name: create-memcached-crs
+      try:
+        - apply:
+            file: 01-memcached.yaml
+    - name: assert-statefulsets
+      try:
+        - assert:
+            file: 01-assert-statefulsets.yaml
+    - name: assert-certificate-client-auth
+      try:
+        - assert:
+            file: 01-assert-certificate.yaml
+    - name: assert-status-ready
+      try:
+        - assert:
+            file: 01-assert-status.yaml
+    - name: scrape-exporters
+      try:
+        - apply:
+            file: 02-scraper.yaml
+        - assert:
+            file: 02-assert-scraper.yaml
+      catch:
+        - podLogs:
+            name: test-exporter-scraper

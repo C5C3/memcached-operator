@@ -1,0 +1,15 @@
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-exporter-mtls-tls
+spec:
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
+    - client auth
+status:
+  conditions:
+    - type: Ready
+      status: "True"

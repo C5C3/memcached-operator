@@ -1,0 +1,29 @@
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: test-exporter-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-exporter-ca
+spec:
+  isCA: true
+  commonName: test-exporter-ca
+  secretName: test-exporter-ca
+  issuerRef:
+    name: test-exporter-selfsigned
+    kind: Issuer
+---
+# Both Memcached CRs name this Issuer. It signs their server certificates, and
+# memcached verifies client certificates against its CA.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: test-exporter-ca
+spec:
+  ca:
+    secretName: test-exporter-ca

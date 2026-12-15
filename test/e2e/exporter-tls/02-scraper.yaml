@@ -1,0 +1,33 @@
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-exporter-scraper
+spec:
+  restartPolicy: Never
+  containers:
+    - name: scraper
+      image: "python:3.13-alpine"
+      command: ["python3", "-c"]
+      args:
+        - |
+          import sys, time, urllib.request
+
+          # One deadline for both exporters, so the Pod ends before the assert times out.
+          deadline = time.monotonic() + 60
+
+          def scrape(host):
+              """Return the memcached_up line of the exporter's page, or what is wrong instead."""
+              try:
+                  with urllib.request.urlopen(f"http://{host}:9150/metrics", timeout=5) as page:
+                      lines = page.read().decode().splitlines()
+              except OSError as e:  # unresolved name, refused connection, timeout
+                  return f"no page: {e}"
+              return next((line for line in lines if line.startswith("memcached_up ")), "no memcached_up line")
+
+          for host in ("test-exporter-tls", "test-exporter-mtls"):
+              while (up := scrape(host)) != "memcached_up 1":
+                  if time.monotonic() > deadline:
+                      sys.exit(f"{host}: {up}")
+                  time.sleep(2)
+              print(f"{host}: {up}")

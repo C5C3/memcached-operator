@@ -1,0 +1,52 @@
+---
+# clientAuth is unset: memcached asks for no client certificate.
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: test-exporter-tls
+spec:
+  replicas: 1
+  image: "memcached:1.6"
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "100m"
+      memory: "128Mi"
+  memcached:
+    maxMemoryMB: 64
+    threads: 4
+  monitoring:
+    enabled: true
+  security:
+    tls:
+      enabled: true
+      issuerRef:
+        name: test-exporter-ca
+---
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: test-exporter-mtls
+spec:
+  replicas: 1
+  image: "memcached:1.6"
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "100m"
+      memory: "128Mi"
+  memcached:
+    maxMemoryMB: 64
+    threads: 4
+  monitoring:
+    enabled: true
+  security:
+    tls:
+      enabled: true
+      clientAuth: required
+      issuerRef:
+        name: test-exporter-ca

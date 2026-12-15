@@ -9,9 +9,9 @@ spec:
     memory limit too low, PDB with both/neither minAvailable and maxUnavailable,
     PDB minAvailable >= replicas, graceful shutdown with invalid timing,
     security features without secret refs, autoscaling validation
-    (REQ-005, REQ-006, REQ-007, REQ-008, REQ-009), and TLS with both issuerRef and
+    (REQ-005, REQ-006, REQ-007, REQ-008, REQ-009), TLS with both issuerRef and
     certificateSecretRef, with enableClientCert contradicting clientAuth, and on a
-    memcached image too old for TLS.
+    memcached image too old for TLS, and monitoring with SASL.
   timeouts:
     apply: 30s
     assert: 120s
@@ -111,3 +111,11 @@ spec:
               - check:
                   ($error != null): true
                   (contains($error, 'TLS needs memcached 1.5.13 or later')): true
+    - name: reject-monitoring-with-sasl
+      try:
+        - apply:
+            file: 13-invalid-monitoring-with-sasl.yaml
+            expect:
+              - check:
+                  ($error != null): true
+                  (contains($error, 'memcached-exporter cannot authenticate to memcached')): true
