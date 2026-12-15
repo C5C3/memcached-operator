@@ -127,6 +127,33 @@ var _ = Describe("Certificate reconciliation for spec.security.tls.issuerRef", f
 		Expect(nestedField(fetchCertificate(mc), "spec", "duration")).To(Equal("2160h"))
 	})
 
+	It("should add the client auth usage with monitoring and clientAuth required, and remove it without monitoring", func() {
+		mc := issuerMemcached(uniqueName("cert-usages"), memcachedv1beta1.TLSIssuerRef{Name: testIssuerName})
+		required := memcachedv1beta1.TLSClientAuthRequired
+		mc.Spec.Security.TLS.ClientAuth = &required
+		Expect(k8sClient.Create(ctx, mc)).To(Succeed())
+		r := certificateReconciler()
+		setMonitoring := func(enabled bool) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mc), mc)).To(Succeed())
+			mc.Spec.Monitoring = &memcachedv1beta1.MonitoringSpec{Enabled: enabled}
+			Expect(k8sClient.Update(ctx, mc)).To(Succeed())
+		}
+
+		Expect(reconcileWith(r, mc)).To(Succeed())
+		Expect(nestedField(fetchCertificate(mc), "spec", "usages")).NotTo(ContainElement("client auth"))
+
+		setMonitoring(true)
+		Expect(reconcileWith(r, mc)).To(Succeed())
+		Expect(nestedField(fetchCertificate(mc), "spec", "usages")).To(Equal([]any{
+			"digital signature", "key encipherment", "server auth", "client auth",
+		}))
+
+		setMonitoring(false)
+		Expect(reconcileWith(r, mc)).To(Succeed())
+		Expect(nestedField(fetchCertificate(mc), "spec", "usages")).NotTo(ContainElement("client auth"))
+	})
+
 	It("should delete the Certificate when issuerRef is replaced by certificateSecretRef", func() {
 		mc := issuerMemcached(uniqueName("cert-switch"), memcachedv1beta1.TLSIssuerRef{Name: testIssuerName})
 		Expect(k8sClient.Create(ctx, mc)).To(Succeed())
