@@ -27,6 +27,7 @@ Full documentation is available at
 - [Installation](https://c5c3.github.io/memcached-operator/how-to/installation) — prerequisites, local development, cluster deployment
 - [CRD Reference](https://c5c3.github.io/memcached-operator/reference/crd-reference) — complete field reference for the `Memcached` custom resource
 - [Examples](https://c5c3.github.io/memcached-operator/how-to/examples) — basic, HA, TLS, and production configurations
+- [TLS Clients](https://c5c3.github.io/memcached-operator/how-to/tls-clients) — port, certificate names, CA, client certificates, oslo.cache and pymemcache settings
 - [Troubleshooting](https://c5c3.github.io/memcached-operator/how-to/troubleshooting) — common issues and diagnostics
 
 ## Quick Start

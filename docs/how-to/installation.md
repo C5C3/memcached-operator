@@ -8,7 +8,8 @@ This guide covers installing the Memcached Operator on a Kubernetes cluster, ver
 
 - **Kubernetes** v1.28 or later
 - **kubectl** configured to communicate with your cluster
-- **cert-manager** installed (required for webhook TLS certificate provisioning)
+- **cert-manager** installed (required for webhook TLS certificate provisioning,
+  and for a Memcached that sets `spec.security.tls.issuerRef`)
 - **Prometheus Operator CRDs** installed (optional, required only if you plan to
   use `ServiceMonitor` resources for monitoring)
 
@@ -21,6 +22,26 @@ deploying the operator:
 kubectl apply -f https://github.com/cert-manager/cert-manager/releases/latest/download/cert-manager.yaml
 kubectl wait --for=condition=Available deployment --all -n cert-manager --timeout=120s
 ```
+
+A Memcached that sets `spec.security.tls.issuerRef` needs cert-manager to issue
+its server certificate, whether or not the operator's webhooks are enabled (see
+[Examples](examples.md)). The operator looks up the cert-manager
+Certificate API once at startup and logs one of these lines:
+
+```text
+cert-manager Certificate API found; reconciling spec.security.tls.issuerRef
+cert-manager Certificate API not found; spec.security.tls.issuerRef will not be reconciled until the operator restarts
+```
+
+If you install cert-manager after the operator, restart the operator so that
+it finds the API:
+
+```bash
+kubectl rollout restart deployment -n memcached-operator-system --selector=control-plane=controller-manager
+```
+
+Until then, a Memcached with `issuerRef` gets no Certificate and reports
+`Degraded` with reason `CertManagerNotAvailable`.
 
 #### Install Prometheus Operator CRDs (optional)
 

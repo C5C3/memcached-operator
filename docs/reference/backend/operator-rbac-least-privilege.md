@@ -16,11 +16,11 @@ in `internal/controller/memcached_controller.go`. No hand-edited rules exist in
 
 The operator uses a single ClusterRole (`manager-role`) bound to a single
 ServiceAccount (`controller-manager`) via a ClusterRoleBinding
-(`manager-rolebinding`). The ClusterRole contains exactly **11 policy rules**.
+(`manager-rolebinding`). The ClusterRole contains exactly **12 policy rules**.
 
 The Helm chart ships a hand-written ClusterRole
 (`charts/memcached-operator/templates/rbac/clusterrole.yaml`) with the same
-rules plus `update` on `memcacheds/finalizers`, 12 rules in all.
+rules plus `update` on `memcacheds/finalizers`, 13 rules in all.
 
 ---
 
@@ -44,20 +44,32 @@ These are Kubernetes resources the reconciler creates and manages as owned
 objects of each Memcached CR. Each requires full CRUD verbs so the reconciler can
 create, update, and clean up owned resources without permission errors.
 
-| API Group               | Resource                   | Verbs                                           | Reconciler Method                                                  |
-|-------------------------|----------------------------|-------------------------------------------------|--------------------------------------------------------------------|
-| `apps`                  | `statefulsets`             | create, delete, get, list, patch, update, watch | `reconcileStatefulSet`: manages the Memcached StatefulSet          |
-| `autoscaling`           | `horizontalpodautoscalers` | create, delete, get, list, patch, update, watch | `reconcileHPA`: manages the HorizontalPodAutoscaler                |
-| _(core)_                | `services`                 | create, delete, get, list, patch, update, watch | `reconcileService`: manages the headless Service for pod discovery |
-| `policy`                | `poddisruptionbudgets`     | create, delete, get, list, patch, update, watch | `reconcilePDB`: manages the PodDisruptionBudget for availability   |
-| `networking.k8s.io`     | `networkpolicies`          | create, delete, get, list, patch, update, watch | `reconcileNetworkPolicy`: manages ingress NetworkPolicy            |
-| `monitoring.coreos.com` | `servicemonitors`          | create, delete, get, list, patch, update, watch | `reconcileServiceMonitor`: manages Prometheus ServiceMonitor       |
+| API Group               | Resource                   | Verbs                                           | Reconciler Method                                                                              |
+|-------------------------|----------------------------|-------------------------------------------------|------------------------------------------------------------------------------------------------|
+| `apps`                  | `statefulsets`             | create, delete, get, list, patch, update, watch | `reconcileStatefulSet`: manages the Memcached StatefulSet                                      |
+| `autoscaling`           | `horizontalpodautoscalers` | create, delete, get, list, patch, update, watch | `reconcileHPA`: manages the HorizontalPodAutoscaler                                            |
+| _(core)_                | `services`                 | create, delete, get, list, patch, update, watch | `reconcileService`: manages the headless Service for pod discovery                             |
+| `policy`                | `poddisruptionbudgets`     | create, delete, get, list, patch, update, watch | `reconcilePDB`: manages the PodDisruptionBudget for availability                               |
+| `networking.k8s.io`     | `networkpolicies`          | create, delete, get, list, patch, update, watch | `reconcileNetworkPolicy`: manages ingress NetworkPolicy                                        |
+| `monitoring.coreos.com` | `servicemonitors`          | create, delete, get, list, patch, update, watch | `reconcileServiceMonitor`: manages Prometheus ServiceMonitor                                   |
+| `cert-manager.io`       | `certificates`             | create, delete, get, list, patch, update, watch | `reconcileCertificate`: manages the cert-manager Certificate for `spec.security.tls.issuerRef` |
 
 **Rationale**: Each owned resource goes through `controllerutil.CreateOrUpdate`,
 which requires get (to check existence), create (for initial creation), and
 update/patch (for subsequent reconciliation). Delete is needed for garbage
 collection when the owner reference cascade does not apply. List and watch
 support the controller's informer-based watch mechanism.
+
+The `certificates` rule is granted whether or not cert-manager is installed.
+The operator uses it only when it found the `cert-manager.io/v1` Certificate
+API at startup (see
+[TLS Encryption](tls-encryption.md#detecting-cert-manager)). Then the
+metadata-only Certificate watch needs `list` and `watch`, the create-or-update
+of an unstructured Certificate reads it live with `get`, and
+`deleteOwnedCertificate` deletes a Certificate the Memcached controls when
+`issuerRef` is removed. On a cluster with cert-manager, an operator without
+this rule cannot sync its cache and exits, so the role must be applied
+together with the operator image.
 
 ### Legacy Deployment Cleanup
 
@@ -83,8 +95,10 @@ Deployment, so those verbs are not granted.
 | _(core)_  | `secrets` | get, list, watch | Mount SASL credentials and TLS certificates into Memcached pods |
 
 **Rationale**: The operator reads Secrets to reference them in volume mounts for
-SASL authentication (`spec.security.sasl.secretRef`) and TLS encryption
-(`spec.security.tls.certificateSecretRef`). `list` and `watch` serve the Secret
+SASL authentication (`spec.security.sasl.secretRef`) and TLS
+encryption (`spec.security.tls.certificateSecretRef`, or the Secret
+`<name>-tls` that cert-manager writes for `spec.security.tls.issuerRef`).
+`list` and `watch` serve the Secret
 watch, which is metadata-only, so the cache holds no Secret payload. `get`
 serves the live read of each referenced Secret, whose data feeds the secret
 hash (see [Manager Cache](manager-cache.md#secrets)). It never creates, updates, or
@@ -114,7 +128,7 @@ The ClusterRole enforces the following constraints:
 | No wildcard verbs (`*`)      | Every rule lists explicit verbs                                                          |
 | No wildcard resources (`*`)  | Every rule names specific resources                                                      |
 | No wildcard API groups (`*`) | Every rule names specific API groups (or empty string for core)                          |
-| Exactly 11 rules             | Prevents unintended permission creep; any new rule requires updating the rule-count test |
+| Exactly 12 rules             | Prevents unintended permission creep; any new rule requires updating the rule-count test |
 | Secrets are read-only        | Only get, list, watch — no create, update, patch, or delete                              |
 | No Deployment writes         | Only get, list, watch, delete; no create, update, or patch                               |
 | Events are write-only        | Only create, patch — no get, list, watch, or delete                                      |
@@ -173,7 +187,7 @@ a projected token that carries the ClusterRole permissions.
 
 ## Kubebuilder RBAC Markers
 
-All 11 RBAC rules are generated from markers on the `MemcachedReconciler` in
+All 12 RBAC rules are generated from markers on the `MemcachedReconciler` in
 `internal/controller/memcached_controller.go`:
 
 ```go
@@ -186,6 +200,7 @@ All 11 RBAC rules are generated from markers on the `MemcachedReconciler` in
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -193,8 +208,8 @@ All 11 RBAC rules are generated from markers on the `MemcachedReconciler` in
 
 These markers are the single source of truth. `controller-gen` reads them and
 generates `config/rbac/role.yaml`. It merges the two `events` markers, which
-grant the same verbs, into one rule with both API groups, so the twelve markers
-produce 11 rules.
+grant the same verbs, into one rule with both API groups, so the 13 markers
+produce 12 rules.
 
 ---
 
@@ -227,7 +242,7 @@ The RBAC configuration is verified by tests in
 
 | Test                                                                                     | What It Verifies                                   |
 |------------------------------------------------------------------------------------------|----------------------------------------------------|
-| ClusterRole metadata / should have exactly 11 rules                                      | Rule count prevents unintended permission creep    |
+| ClusterRole metadata / should have exactly 12 rules                                      | Rule count prevents unintended permission creep    |
 | Memcached CR permissions / should grant full CRUD on memcacheds                          | All 7 CRUD verbs on the primary CR                 |
 | Memcached CR permissions / should grant get, update, patch on memcacheds/status          | Status subresource verbs                           |
 | owned resource permissions / StatefulSets                                                | Full CRUD on apps/statefulsets                     |
@@ -236,6 +251,7 @@ The RBAC configuration is verified by tests in
 | owned resource permissions / PodDisruptionBudgets                                        | Full CRUD on policy/poddisruptionbudgets           |
 | owned resource permissions / NetworkPolicies                                             | Full CRUD on networking.k8s.io/networkpolicies     |
 | owned resource permissions / ServiceMonitors                                             | Full CRUD on monitoring.coreos.com/servicemonitors |
+| owned resource permissions / Certificates                                                | Full CRUD on cert-manager.io/certificates          |
 | Secrets permission / should grant read-only access                                       | Secrets limited to get, list, watch                |
 | legacy Deployment permission / should grant only delete, get, list, watch on deployments | Deployments limited to delete, get, list, watch    |
 | events permission / should grant create and patch                                        | Events limited to create, patch                    |

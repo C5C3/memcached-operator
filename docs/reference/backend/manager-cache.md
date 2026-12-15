@@ -17,17 +17,18 @@ cached whatever their labels, and Secrets are cached as stripped metadata.
 `--watch-namespaces` limits every kind to the listed namespaces (see
 [Namespace-Scoped Mode](namespace-scoped-mode.md)).
 
-| Kind                      | Cached form                    | Label selector | Number of cached objects                              | Bytes per object |
-|---------------------------|--------------------------------|----------------|-------------------------------------------------------|------------------|
-| `Memcached`               | Full object                    | None           | Memcached instances in the watched namespaces         | 4.7 KiB          |
-| `StatefulSet`             | Full object                    | managed-by     | One per Memcached instance                            | 10.2 KiB         |
-| `Service`                 | Full object                    | managed-by     | One per Memcached instance                            | 3.2 KiB          |
-| `HorizontalPodAutoscaler` | Full object                    | managed-by     | One per instance with autoscaling enabled             | 2.7 KiB          |
-| `PodDisruptionBudget`     | Full object                    | managed-by     | One per instance with the PodDisruptionBudget enabled | 2.4 KiB          |
-| `NetworkPolicy`           | Full object                    | managed-by     | One per instance with the NetworkPolicy enabled       | 2.5 KiB          |
-| `ServiceMonitor`          | Full object                    | managed-by     | One per instance with the ServiceMonitor enabled      | 3.0 KiB          |
-| `Secret`                  | Metadata, five fields stripped | None           | Secrets in the watched namespaces                     | 0.6 KiB          |
-| `Deployment`              | Full object                    | managed-by     | Legacy Deployments not yet migrated                   | Not measured     |
+| Kind                      | Cached form                    | Label selector | Number of cached objects                                                                  | Bytes per object |
+|---------------------------|--------------------------------|----------------|-------------------------------------------------------------------------------------------|------------------|
+| `Memcached`               | Full object                    | None           | Memcached instances in the watched namespaces                                             | 4.7 KiB          |
+| `StatefulSet`             | Full object                    | managed-by     | One per Memcached instance                                                                | 10.2 KiB         |
+| `Service`                 | Full object                    | managed-by     | One per Memcached instance                                                                | 3.2 KiB          |
+| `HorizontalPodAutoscaler` | Full object                    | managed-by     | One per instance with autoscaling enabled                                                 | 2.7 KiB          |
+| `PodDisruptionBudget`     | Full object                    | managed-by     | One per instance with the PodDisruptionBudget enabled                                     | 2.4 KiB          |
+| `NetworkPolicy`           | Full object                    | managed-by     | One per instance with the NetworkPolicy enabled                                           | 2.5 KiB          |
+| `ServiceMonitor`          | Full object                    | managed-by     | One per instance with the ServiceMonitor enabled                                          | 3.0 KiB          |
+| `Secret`                  | Metadata, five fields stripped | None           | Secrets in the watched namespaces                                                         | 0.6 KiB          |
+| `Deployment`              | Full object                    | managed-by     | Legacy Deployments not yet migrated                                                       | Not measured     |
+| `Certificate`             | Metadata                       | managed-by     | One per instance with `tls.issuerRef`; cached only when cert-manager was found at startup | Not measured     |
 
 "managed-by" stands for the selector
 `app.kubernetes.io/managed-by=memcached-operator`, which every list and watch
@@ -70,6 +71,31 @@ the reconcile before the StatefulSet is touched (see
 
 ---
 
+## Certificates
+
+When `SetupWithManager` finds the `cert-manager.io/v1` Certificate API, the
+controller owns Certificates with `builder.OnlyMetadata`, so the manager lists
+and watches them as `metav1.PartialObjectMetadata` (see
+[TLS Encryption](tls-encryption.md#detecting-cert-manager)). They fall under
+the cache-wide managed-by selector like the other owned kinds. `CacheOptions`
+sets no transform for them, so the owner references that `Owns` and
+`deleteOwnedCertificate` read stay in the cache. Without cert-manager there is
+no Certificate informer.
+
+The reads go two ways:
+
+- The create-or-update in `reconcileCertificate` works on an
+  `unstructured.Unstructured`. The manager's client does not cache
+  unstructured objects, so it reads the Certificate from the API server: one
+  GET per reconcile of an instance with `tls.issuerRef`. That read also sees a
+  Certificate without the managed-by label, and the mutate function refuses
+  to adopt one the Memcached does not control.
+- `deleteOwnedCertificate` reads the Certificate as
+  `metav1.PartialObjectMetadata` through the cached client: one cache read per
+  reconcile of an instance without `tls.issuerRef`.
+
+---
+
 ## The managed-by Label
 
 An object without the managed-by label is invisible to the cache, while it
@@ -94,6 +120,11 @@ creates:
   carries the label, but one whose label was removed is not found and so not
   deleted (see
   [Legacy Deployment Migration](deployment-reconciliation.md#legacy-deployment-migration)).
+- **A Certificate without the label.** The create-or-update reads the
+  Certificate live and restores the label when the Memcached controls it.
+  `deleteOwnedCertificate` reads through the cache, so after `issuerRef` is
+  removed, a Certificate whose label was removed is not found and so not
+  deleted. Garbage collection still deletes it with the Memcached.
 
 ---
 
@@ -102,8 +133,9 @@ creates:
 The expected cache size is the sum, over the kinds in the table, of the number
 of cached objects times the bytes per object. An instance with every optional
 object enabled costs 28.7 KiB for the Memcached resource and
-its six owned objects. For example, 100 such instances and 1,000 Secrets in the
-watched namespaces come to 100 × 28.7 KiB + 1,000 × 0.6 KiB = 3,470 KiB, about
+its six owned objects. The footprint spec does not measure the Certificate
+metadata of an instance with `tls.issuerRef`. For example, 100 such instances
+and 1,000 Secrets in the watched namespaces come to 100 × 28.7 KiB + 1,000 × 0.6 KiB = 3,470 KiB, about
 3.4 MiB. The figures cover the cached objects only, not the rest of the
 manager's memory, which the footprint spec does not measure.
 

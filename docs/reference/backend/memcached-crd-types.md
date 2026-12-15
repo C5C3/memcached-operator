@@ -145,10 +145,35 @@ Defines SASL authentication configuration for Memcached.
 
 Defines TLS encryption configuration for Memcached.
 
-| Field                  | Type                          | Required | Default | Validation | Description                                                                      |
-|------------------------|-------------------------------|----------|---------|------------|----------------------------------------------------------------------------------|
-| `enabled`              | `bool`                        | No       | `false` | —          | Whether TLS encryption is active                                                 |
-| `certificateSecretRef` | `corev1.LocalObjectReference` | No       | —       | —          | Reference to the Secret containing `tls.crt`, `tls.key`, and optionally `ca.crt` |
+| Field                  | Type                               | Required | Default | Validation                           | Description                                                                                                                                                          |
+|------------------------|------------------------------------|----------|---------|--------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `enabled`              | `bool`                             | No       | `false` | —                                    | Whether TLS encryption is active                                                                                                                                     |
+| `certificateSecretRef` | `corev1.LocalObjectReference`      | No       | —       | —                                    | Reference to the Secret containing `tls.crt`, `tls.key`, and optionally `ca.crt`. Mutually exclusive with `issuerRef`                                                |
+| `issuerRef`            | [`*TLSIssuerRef`](#tlsissuerref)   | No       | —       | —                                    | cert-manager issuer for the Certificate `<name>-tls` the operator reconciles; the pods mount its Secret `<name>-tls`. Mutually exclusive with `certificateSecretRef` |
+| `clientAuth`           | [`*TLSClientAuth`](#tlsclientauth) | No       | —       | Enum: `none`, `optional`, `required` | How Memcached treats client certificates. Unset means `required` when `enableClientCert` is `true`, and `none` otherwise                                             |
+| `enableClientCert`     | `bool`                             | No       | `false` | —                                    | Deprecated: use `clientAuth: required`. With `clientAuth` unset, `true` requires a client certificate that `ca.crt` verifies                                         |
+
+### TLSIssuerRef
+
+Names the cert-manager issuer that signs the server certificate.
+
+| Field   | Type     | Required | Default             | Validation   | Description                                             |
+|---------|----------|----------|---------------------|--------------|---------------------------------------------------------|
+| `name`  | `string` | Yes      | —                   | MinLength: 1 | Name of the issuer                                      |
+| `kind`  | `string` | No       | `"Issuer"`          | —            | Kind of the issuer, such as `Issuer` or `ClusterIssuer` |
+| `group` | `string` | No       | `"cert-manager.io"` | —            | API group of the issuer                                 |
+
+### TLSClientAuth
+
+String enum type selecting how Memcached treats client certificates.
+
+| Value      | Description                                                                                         |
+|------------|-----------------------------------------------------------------------------------------------------|
+| `none`     | Accepts every client and asks for no certificate                                                    |
+| `optional` | Accepts clients without a certificate and verifies a certificate a client presents against `ca.crt` |
+| `required` | Refuses every client that presents no certificate or one that `ca.crt` does not verify              |
+
+`v1beta1` adds three helpers: `(*Memcached).IsTLSIssuerEnabled`, `(*Memcached).TLSSecretName`, and `(*TLSSpec).ClientAuthMode` (see [TLS Encryption](tls-encryption.md)).
 
 ---
 

@@ -247,6 +247,8 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
         return ctrl.Result{}, err
     }
 
+    // ... reconcile metrics, reconcileCertificate ...
+
     var missingSecrets []string
     missingSecrets, reconcileErr = r.reconcileStatefulSet(ctx, memcached)
     if reconcileErr != nil {

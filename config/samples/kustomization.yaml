@@ -13,5 +13,6 @@ resources:
   - memcached_v1beta1_ha.yaml
   - memcached_v1beta1_monitoring.yaml
   - memcached_v1beta1_tls.yaml
+  - memcached_v1beta1_tls_issuer.yaml
   - memcached_v1beta1_production.yaml
   - memcached_v1beta1_full.yaml

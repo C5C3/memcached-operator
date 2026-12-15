@@ -30,7 +30,8 @@ export default defineConfig({
           { text: 'Installation', link: '/how-to/installation' },
           { text: 'Upgrade', link: '/how-to/upgrade' },
           { text: 'Troubleshooting', link: '/how-to/troubleshooting' },
-          { text: 'Examples', link: '/how-to/examples' }
+          { text: 'Examples', link: '/how-to/examples' },
+          { text: 'TLS Clients', link: '/how-to/tls-clients' }
         ]
       },
       {

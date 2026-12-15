@@ -74,7 +74,10 @@ and return a descriptive error if the assertion fails.
 
 Since `v1alpha1` and `v1beta1` have identical schemas, the conversion is a
 direct field-by-field copy. No fields are added, removed, or renamed between
-versions.
+versions. A field added to one version is added to the other in the same
+change: a field that exists only in `v1beta1` would be dropped whenever a
+`v1alpha1` client writes the object back. `spec.security.tls.issuerRef` and
+`spec.security.tls.clientAuth` exist in both versions for this reason.
 
 ### Conversion Rules
 
@@ -90,16 +93,26 @@ versions.
 
 ### Nested Struct Helpers
 
-Three pairs of helper functions handle structs with pointer sub-fields that
+Four pairs of helper functions handle structs with pointer sub-fields that
 cannot use a simple type conversion:
 
 | Helper                           | Nested pointer fields handled                                   |
 |----------------------------------|-----------------------------------------------------------------|
 | `convertHighAvailabilityTo/From` | `AntiAffinityPreset`, `PodDisruptionBudget`, `GracefulShutdown` |
 | `convertMonitoringTo/From`       | `ServiceMonitor`                                                |
-| `convertSecurityTo/From`         | `SASL`, `TLS`, `NetworkPolicy`                                  |
+| `convertSecurityTo/From`         | `SASL`, `TLS` (through `convertTLSTo/From`), `NetworkPolicy`    |
+| `convertTLSTo/From`              | `IssuerRef` (`*TLSIssuerRef`), `ClientAuth` (`*TLSClientAuth`)  |
 
 Each helper nil-checks pointer fields before converting them individually.
+`TLSSpec` points to the version-specific types `TLSIssuerRef` and
+`TLSClientAuth`, so the two versions' `TLSSpec` structs are no longer
+convertible with a type conversion. `convertTLSTo` and `convertTLSFrom` copy
+`Enabled`, `CertificateSecretRef`, and `EnableClientCert`, and convert
+`IssuerRef` and `ClientAuth` only when they are set, so an unset field stays
+nil.
+
+The helpers `IsTLSIssuerEnabled`, `TLSSecretName`, and `ClientAuthMode` exist
+only in `v1beta1`, which the controller reads.
 
 ## Key Source Files
 
@@ -131,6 +144,16 @@ The conversion test suite in `api/v1alpha1/memcached_conversion_test.go` covers:
    or `ConvertFrom` returns a descriptive error.
 6. **Minimal ConvertTo** — verifies that converting an object with nil spec
    fields succeeds without panics.
+7. **TLS round trip** — a `v1alpha1` object with `issuerRef` and
+   `clientAuth: optional` survives `ConvertTo` then `ConvertFrom` with a
+   deeply equal spec (`TestRoundTrip_TLSIssuerRefAndClientAuth`), and an object
+   without either field keeps both nil
+   (`TestRoundTrip_TLSWithoutIssuerRefOrClientAuth_KeepsNils`).
+
+`TestCRDSchemaTLSIssuerRefAndClientAuth` in `api/v1alpha1/crd_manifest_test.go`
+checks that both served versions in the generated CRD carry `issuerRef` (with
+`name` required and non-empty, `kind` defaulting to `Issuer`, `group` defaulting to
+`cert-manager.io`) and `clientAuth` (enum `none`, `optional`, `required`).
 
 ## v1alpha1 Deprecation Timeline
 

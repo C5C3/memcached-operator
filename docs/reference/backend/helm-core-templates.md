@@ -223,7 +223,7 @@ across multiple releases:
 **Template**: `templates/rbac/clusterrole.yaml`
 **Source**: `config/rbac/role.yaml`
 
-Contains 12 rule blocks granting the operator least-privilege access to manage
+Contains 13 rule blocks granting the operator least-privilege access to manage
 Memcached CRs and their dependent resources:
 
 | API Group               | Resource                   | Verbs                                           |
@@ -234,6 +234,7 @@ Memcached CRs and their dependent resources:
 | `apps`                  | `deployments`              | delete, get, list, watch                        |
 | `apps`                  | `statefulsets`             | create, delete, get, list, patch, update, watch |
 | `autoscaling`           | `horizontalpodautoscalers` | create, delete, get, list, patch, update, watch |
+| `cert-manager.io`       | `certificates`             | create, delete, get, list, patch, update, watch |
 | `memcached.c5c3.io`     | `memcacheds`               | create, delete, get, list, patch, update, watch |
 | `memcached.c5c3.io`     | `memcacheds/finalizers`    | update                                          |
 | `memcached.c5c3.io`     | `memcacheds/status`        | get, patch, update                              |
@@ -243,7 +244,10 @@ Memcached CRs and their dependent resources:
 
 The operator runs the memcached pods in a StatefulSet and needs full access to
 StatefulSets. The `deployments` rule only lets it find and delete the
-Deployment that earlier operator releases created for each Memcached.
+Deployment that earlier operator releases created for each Memcached. The
+`certificates` rule covers the cert-manager Certificate the operator reconciles
+for `spec.security.tls.issuerRef`. The template adds it by hand: the chart
+copies the CRD with `make helm-sync-crds`, but not the role.
 
 The ClusterRoleBinding binds this role to the operator's ServiceAccount in the
 release namespace.
