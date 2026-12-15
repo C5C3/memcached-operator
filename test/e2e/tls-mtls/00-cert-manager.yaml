@@ -9,11 +9,44 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
+  name: test-mtls-ca
+spec:
+  isCA: true
+  commonName: test-mtls-ca
+  secretName: test-mtls-ca
+  issuerRef:
+    name: test-mtls-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: test-mtls-ca
+spec:
+  ca:
+    secretName: test-mtls-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
   name: test-mtls-cert
 spec:
   secretName: test-mtls-certs
   issuerRef:
-    name: test-mtls-selfsigned
+    name: test-mtls-ca
     kind: Issuer
   dnsNames:
     - test-mtls
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-mtls-client-cert
+spec:
+  secretName: test-mtls-client-certs
+  commonName: test-mtls-client
+  usages:
+    - client auth
+  issuerRef:
+    name: test-mtls-ca
+    kind: Issuer
