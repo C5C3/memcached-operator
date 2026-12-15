@@ -643,6 +643,45 @@ var _ = Describe("CRD Validation: HighAvailability, Monitoring, and Security fie
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mc), fetched)).To(Succeed())
 			Expect(fetched.Spec.Security.TLS.EnableClientCert).To(BeFalse())
 		})
+
+		It("should reject a clientAuth value outside none, optional, and required", func() {
+			mc := validMemcached(uniqueName("tls-clientauth"))
+			sometimes := memcachedv1beta1.TLSClientAuth("sometimes")
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{ClientAuth: &sometimes},
+			}
+			err := k8sClient.Create(ctx, mc)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.security.tls.clientAuth"))
+			Expect(err.Error()).To(ContainSubstring(`Unsupported value: "sometimes"`))
+		})
+
+		It("should reject an issuerRef with an empty name", func() {
+			mc := validMemcached(uniqueName("tls-issuer-noname"))
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{IssuerRef: &memcachedv1beta1.TLSIssuerRef{Name: ""}},
+			}
+			err := k8sClient.Create(ctx, mc)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.security.tls.issuerRef.name"))
+		})
+
+		It("should default issuerRef kind to Issuer and group to cert-manager.io", func() {
+			mc := validMemcached(uniqueName("tls-issuer-defaults"))
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
+				TLS: &memcachedv1beta1.TLSSpec{
+					Enabled:   true,
+					IssuerRef: &memcachedv1beta1.TLSIssuerRef{Name: testIssuerName},
+				},
+			}
+			Expect(k8sClient.Create(ctx, mc)).To(Succeed())
+
+			fetched := &memcachedv1beta1.Memcached{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mc), fetched)).To(Succeed())
+			Expect(fetched.Spec.Security.TLS.IssuerRef).To(Equal(&memcachedv1beta1.TLSIssuerRef{
+				Name: testIssuerName, Kind: memcachedv1beta1.DefaultIssuerKind, Group: memcachedv1beta1.DefaultIssuerGroup,
+			}))
+		})
 	})
 
 	Context("spec.security.networkPolicy", func() {
