@@ -320,6 +320,68 @@ the container, the Service, and the NetworkPolicy again. The pod template
 changes once more, so the same TLS-enabled instances restart a second time,
 one pod at a time, and each replaced pod starts with an empty cache.
 
+## Upgrading to enforced client certificates
+
+Releases after v0.8.0 add `-o ssl_verify_mode=2` for every Memcached with
+`spec.security.tls.enabled: true` and `enableClientCert: true`. Earlier
+releases passed only `ssl_ca_cert`, memcached's verify mode stayed at its
+default of none, and such an instance served every TLS client, with or without
+a certificate (see [TLS Encryption](../reference/backend/tls-encryption.md)).
+
+### Clients without a certificate are refused
+
+Before the upgrade, give every client of such an instance a certificate and key
+that `ca.crt` in the instance's Secret verifies. A client without one fails
+with the TLS alert `certificate required`. Under TLS 1.3 the alert, or a
+connection reset, shows on the first read or write after the handshake. A
+client with a certificate from another CA fails with `unknown ca`.
+
+List the instances with `enableClientCert: true`:
+
+```bash
+kubectl get memcacheds.memcached.c5c3.io -A \
+  -o jsonpath='{range .items[?(@.spec.security.tls.enableClientCert==true)]}{.metadata.namespace}{"/"}{.metadata.name}{"\n"}{end}'
+```
+
+An instance in this list with `spec.security.tls.enabled: false` is not
+affected: without TLS the operator passes no TLS option to memcached.
+
+### Instances with client certificates restart once
+
+The new operator adds the option to the container of these instances. This
+changes the pod template, so the StatefulSet replaces the pods one at a time
+(see
+[Rolling updates replace one pod at a time](#rolling-updates-replace-one-pod-at-a-time)),
+and each replaced pod starts with an empty cache. An upgrade that also brings
+the single-port change rolls such an instance once, not twice. Instances
+without `enableClientCert` are not restarted by this change. The probes are TCP
+socket checks and keep passing.
+
+After the rollout, confirm the option. The output lists `ssl_verify_mode=2`:
+
+```bash
+kubectl get statefulset <name> -n <namespace> \
+  -o jsonpath='{.spec.template.spec.containers[0].args}'
+```
+
+### A verify mode in extraArgs still wins
+
+`spec.memcached.extraArgs` follow the operator's options, and memcached uses
+the last value of a repeated option. An `-o ssl_verify_mode=<n>` set there, for
+example as a workaround for the missing enforcement, keeps deciding. Remove it
+to get the operator's value.
+
+### No CRD or RBAC change for client certificates
+
+The CRD schema and all RBAC rules stay the same.
+
+### Rolling back stops the enforcement
+
+After a rollback to the previous release, the operator drops the option. The
+pod template changes once more, so the same instances restart a second time,
+one pod at a time, each replaced pod starts with an empty cache, and the
+instances serve every TLS client again.
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may

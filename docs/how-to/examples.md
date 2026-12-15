@@ -233,6 +233,8 @@ To also require client certificates (mTLS), add `enableClientCert: true`:
         name: memcached-tls-certs
 ```
 
+With `enableClientCert: true` the operator adds `-o ssl_ca_cert=/etc/memcached/tls/ca.crt -o ssl_verify_mode=2`, and the Secret must contain `ca.crt`. Memcached then refuses every client that presents no certificate or one that `ca.crt` does not verify, so each client needs its own certificate and key from that CA.
+
 **Resources created:**
 
 - **StatefulSet** `memcached-tls` -- 3 replicas with memcached args including `-Z -o ssl_chain_cert=/etc/memcached/tls/tls.crt -o ssl_key=/etc/memcached/tls/tls.key`, a volume mount for the TLS Secret, and container port 11211
