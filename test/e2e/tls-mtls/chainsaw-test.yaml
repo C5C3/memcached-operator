@@ -6,12 +6,15 @@ metadata:
 spec:
   # Separate from tls-encryption to maintain test isolation: the TLS test validates
   # the base TLS configuration without client cert verification, while this test
-  # validates the additional mTLS-specific resources (ca.crt projection, ssl_ca_cert arg).
+  # validates the additional mTLS-specific resources (ca.crt projection, ssl_ca_cert and
+  # ssl_verify_mode args, client certificate enforcement).
   # A single test with a patch step would conflate the two configurations.
   description: >
-    Verify that enabling TLS with enableClientCert creates the correct cert-manager
-    Certificate, TLS volume with ca.crt, volumeMount, container args including
-    ssl_ca_cert, and ports in the StatefulSet and Service (REQ-004, REQ-005, REQ-008, REQ-009).
+    Verify that enabling TLS with enableClientCert creates the TLS volume with ca.crt,
+    the volumeMount, and container args including ssl_ca_cert and ssl_verify_mode=2,
+    that TLS adds no port to the StatefulSet or the Service, and that memcached serves
+    a client Pod that presents a certificate from the CA and refuses one that presents
+    none (REQ-004, REQ-005, REQ-008, REQ-009).
   timeouts:
     apply: 30s
     assert: 120s
@@ -41,3 +44,12 @@ spec:
       try:
         - assert:
             file: 03-assert-status.yaml
+    - name: connect-mtls-client
+      try:
+        - apply:
+            file: 04-mtls-client.yaml
+        - assert:
+            file: 04-assert-mtls-client.yaml
+      catch:
+        - podLogs:
+            name: test-mtls-client
