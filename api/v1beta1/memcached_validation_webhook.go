@@ -36,13 +36,14 @@ var _ admission.Validator[*Memcached] = &MemcachedCustomValidator{}
 // ValidateCreate validates a Memcached resource on creation.
 func (v *MemcachedCustomValidator) ValidateCreate(_ context.Context, obj *Memcached) (admission.Warnings, error) {
 	memcachedlog.Info("validating create", "name", obj.GetName())
-	return validationWarnings(obj), validateMemcached(obj)
+	return validationWarnings(nil, obj), validateMemcached(nil, obj)
 }
 
-// ValidateUpdate validates a Memcached resource on update.
-func (v *MemcachedCustomValidator) ValidateUpdate(_ context.Context, _ *Memcached, newObj *Memcached) (admission.Warnings, error) {
+// ValidateUpdate validates a Memcached resource on update. Only the rule and the warning
+// for monitoring with SASL look at oldObj.
+func (v *MemcachedCustomValidator) ValidateUpdate(_ context.Context, oldObj *Memcached, newObj *Memcached) (admission.Warnings, error) {
 	memcachedlog.Info("validating update", "name", newObj.GetName())
-	return validationWarnings(newObj), validateMemcached(newObj)
+	return validationWarnings(oldObj, newObj), validateMemcached(oldObj, newObj)
 }
 
 // ValidateDelete validates a Memcached resource on deletion (no-op).
@@ -50,8 +51,9 @@ func (v *MemcachedCustomValidator) ValidateDelete(_ context.Context, _ *Memcache
 	return nil, nil
 }
 
-// validateMemcached runs all validation rules and aggregates field errors.
-func validateMemcached(mc *Memcached) error {
+// validateMemcached runs all validation rules on mc and aggregates field errors. oldObj is
+// the stored object on an update, and nil on a create.
+func validateMemcached(oldObj, mc *Memcached) error {
 	allErrs := slices.Concat(
 		validateMemoryLimit(mc),
 		validatePDB(mc),
@@ -59,6 +61,7 @@ func validateMemcached(mc *Memcached) error {
 		validateSecuritySecretRefs(mc),
 		validateTLS(mc),
 		validateAutoscaling(mc),
+		validateMonitoringWithSASL(oldObj, mc),
 	)
 
 	if len(allErrs) == 0 {
@@ -197,15 +200,45 @@ func validateTLS(mc *Memcached) field.ErrorList {
 	return errs
 }
 
-// validationWarnings returns the admission warnings for mc: the deprecation of
-// enableClientCert, and an image whose memcached version the reference does not tell
-// when TLS is enabled.
-func validationWarnings(mc *Memcached) admission.Warnings {
-	if mc.Spec.Security == nil || mc.Spec.Security.TLS == nil {
+// hasMonitoringWithSASL returns true when mc enables both monitoring and SASL. It returns
+// false for nil.
+func hasMonitoringWithSASL(mc *Memcached) bool {
+	return mc != nil && mc.IsMonitoringEnabled() && mc.IsSASLEnabled()
+}
+
+// validateMonitoringWithSASL rejects monitoring together with SASL, because
+// memcached-exporter cannot authenticate to memcached. It admits mc when oldObj already had
+// both: memcached itself works on such an instance, and a rejection would block every later
+// update of it, including the finalizer update of a foreground deletion. oldObj is nil on a
+// create.
+func validateMonitoringWithSASL(oldObj, mc *Memcached) field.ErrorList {
+	if !hasMonitoringWithSASL(mc) || hasMonitoringWithSASL(oldObj) {
 		return nil
 	}
+	return field.ErrorList{field.Invalid(
+		field.NewPath("spec", "monitoring", "enabled"),
+		true,
+		"monitoring cannot be combined with spec.security.sasl: memcached-exporter cannot authenticate to memcached, "+
+			"so it would report no metrics; disable one of the two",
+	)}
+}
 
+// validationWarnings returns the admission warnings for mc, in this order: monitoring with
+// SASL on an instance that already had both in oldObj, the deprecation of enableClientCert,
+// an image whose memcached version the reference does not tell when TLS is enabled, and a
+// server certificate from certificateSecretRef that the exporter presents as its client
+// certificate. oldObj is nil on a create.
+func validationWarnings(oldObj, mc *Memcached) admission.Warnings {
 	var warnings admission.Warnings
+
+	if hasMonitoringWithSASL(oldObj) && hasMonitoringWithSASL(mc) {
+		warnings = append(warnings, "spec.monitoring.enabled: memcached-exporter cannot authenticate to memcached, "+
+			"so this instance reports no metrics while spec.security.sasl is enabled; disable one of the two")
+	}
+
+	if mc.Spec.Security == nil || mc.Spec.Security.TLS == nil {
+		return warnings
+	}
 	tls := mc.Spec.Security.TLS
 
 	if tls.EnableClientCert {
@@ -221,6 +254,15 @@ func validationWarnings(mc *Memcached) admission.Warnings {
 				image, tlsMinimumMemcachedVersion,
 			))
 		}
+	}
+
+	if secretName := tls.CertificateSecretRef.Name; mc.ExporterNeedsClientCert() && tls.IssuerRef == nil && secretName != "" {
+		warnings = append(warnings, fmt.Sprintf(
+			"spec.monitoring.enabled: with clientAuth \"required\" the exporter presents tls.crt from Secret %q to memcached; "+
+				"unless that certificate allows client authentication and is signed by the Secret's ca.crt, "+
+				"the exporter reports memcached_up 0",
+			secretName,
+		))
 	}
 
 	return warnings

@@ -146,6 +146,18 @@ var _ = Describe("Webhook Validation via API Server", func() {
 		})
 	})
 
+	Context("rejects monitoring with SASL", func() {
+		It("should reject a CR that enables monitoring and SASL", func() {
+			mc := validMemcached(uniqueName("val-mon-sasl"))
+			mc.Spec.Monitoring = &memcachedv1beta1.MonitoringSpec{Enabled: true}
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{SASL: saslSpec(testSASLSecretName)}
+			err := k8sClient.Create(ctx, mc)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.monitoring.enabled"))
+			Expect(err.Error()).To(ContainSubstring("memcached-exporter cannot authenticate to memcached"))
+		})
+	})
+
 	Context("rejects graceful shutdown timing violation", func() {
 		It("should reject a CR where terminationGracePeriodSeconds <= preStopDelaySeconds", func() {
 			mc := validMemcached(uniqueName("val-gs"))
