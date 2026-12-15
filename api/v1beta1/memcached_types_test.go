@@ -249,6 +249,49 @@ func TestMemcached_IsMonitoringEnabled(t *testing.T) {
 	}
 }
 
+func TestExporterNeedsClientCert(t *testing.T) {
+	required := &TLSSpec{Enabled: true, ClientAuth: clientAuthPtr(TLSClientAuthRequired)}
+	tests := []struct {
+		name string
+		mc   *Memcached
+		want bool
+	}{
+		{"monitoring nil, clientAuth required", newTestMemcached(withTLSSpec(required)), false},
+		{"monitoring disabled, clientAuth required", newTestMemcached(withMonitoring(false), withTLSSpec(required)), false},
+		{"monitoring enabled, security nil", newTestMemcached(withMonitoring(true)), false},
+		{"monitoring enabled, tls nil", newTestMemcached(withMonitoring(true), withSecurity()), false},
+		{
+			"TLS disabled, clientAuth required",
+			newTestMemcached(withMonitoring(true), withTLSSpec(&TLSSpec{ClientAuth: clientAuthPtr(TLSClientAuthRequired)})),
+			false,
+		},
+		{"TLS enabled, clientAuth unset", newTestMemcached(withMonitoring(true), withTLS(true)), false},
+		{
+			"TLS enabled, clientAuth none",
+			newTestMemcached(withMonitoring(true), withTLSSpec(&TLSSpec{Enabled: true, ClientAuth: clientAuthPtr(TLSClientAuthNone)})),
+			false,
+		},
+		{
+			"TLS enabled, clientAuth optional",
+			newTestMemcached(withMonitoring(true), withTLSSpec(&TLSSpec{Enabled: true, ClientAuth: clientAuthPtr(TLSClientAuthOptional)})),
+			false,
+		},
+		{"TLS enabled, clientAuth required", newTestMemcached(withMonitoring(true), withTLSSpec(required)), true},
+		{
+			"TLS enabled, enableClientCert alone",
+			newTestMemcached(withMonitoring(true), withTLSSpec(&TLSSpec{Enabled: true, EnableClientCert: true})),
+			true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.mc.ExporterNeedsClientCert(); got != tt.want {
+				t.Errorf("ExporterNeedsClientCert() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestMemcached_IsServiceMonitorEnabled(t *testing.T) {
 	tests := []struct {
 		name string
