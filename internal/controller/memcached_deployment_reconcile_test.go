@@ -1337,13 +1337,12 @@ func statefulSetResultCount(result string) float64 {
 	})
 }
 
-// fullyFeaturedMemcached creates the SASL and TLS Secrets for a Memcached named name and returns
-// a Memcached that sets every field the StatefulSet pod template is built from.
+// fullyFeaturedMemcached creates the TLS Secret for a Memcached named name and returns a
+// Memcached that sets every field the StatefulSet pod template is built from, except
+// spec.security.sasl, which the webhook rejects together with monitoring.
 func fullyFeaturedMemcached(name string) *memcachedv1beta1.Memcached {
-	saslSecret := newSASLSecret(name+"-sasl", "user:password")
 	tlsSecret := newTLSSecret(name + "-tls")
 	tlsSecret.Data["ca.crt"] = []byte("ca-data")
-	Expect(k8sClient.Create(ctx, saslSecret)).To(Succeed())
 	Expect(k8sClient.Create(ctx, tlsSecret)).To(Succeed())
 
 	soft := memcachedv1beta1.AntiAffinityPresetSoft
@@ -1394,7 +1393,6 @@ func fullyFeaturedMemcached(name string) *memcachedv1beta1.Memcached {
 			RunAsUser:              &runAsUser,
 			ReadOnlyRootFilesystem: &readOnlyRootFilesystem,
 		},
-		SASL: saslSpec(saslSecret.Name),
 		TLS: &memcachedv1beta1.TLSSpec{
 			Enabled:              true,
 			CertificateSecretRef: corev1.LocalObjectReference{Name: tlsSecret.Name},
@@ -1433,6 +1431,13 @@ var _ = Describe("StatefulSet reconcile result for an unchanged instance", func(
 		},
 		Entry("default spec", validMemcached),
 		Entry("every pod template feature", fullyFeaturedMemcached),
+		Entry("SASL", func(name string) *memcachedv1beta1.Memcached {
+			secret := newSASLSecret(name+"-sasl", "user:password")
+			Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+			mc := validMemcached(name)
+			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{SASL: saslSpec(secret.Name)}
+			return mc
+		}),
 		Entry("untagged image", func(name string) *memcachedv1beta1.Memcached {
 			mc := validMemcached(name)
 			mc.Spec.Image = strPtr("memcached")

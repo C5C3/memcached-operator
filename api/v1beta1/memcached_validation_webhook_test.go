@@ -1759,8 +1759,17 @@ func TestValidationWarnings(t *testing.T) {
 	deprecation := "spec.security.tls.enableClientCert is deprecated; use clientAuth: required"
 	unknownImage := `spec.image "memcached:latest": cannot tell from the image reference whether memcached ` +
 		"supports TLS; spec.security.tls needs memcached 1.5.13 or later built with --enable-tls"
+	exporterCert := `spec.monitoring.enabled: with clientAuth "required" the exporter presents tls.crt from Secret "tls-cert" ` +
+		"to memcached; unless that certificate allows client authentication and is signed by the Secret's ca.crt, " +
+		"the exporter reports memcached_up 0"
+	required := &TLSSpec{Enabled: true, CertificateSecretRef: secretRef, ClientAuth: clientAuthPtr(TLSClientAuthRequired)}
+	monitoringWithSASL := newTestMemcached(withMonitoring(true), withSASL(true))
+	everyWarning := tlsCR(testImageMemcachedLatest, &TLSSpec{Enabled: true, CertificateSecretRef: secretRef, EnableClientCert: true})
+	withMonitoring(true)(everyWarning)
+	withSASL(true)(everyWarning)
 	tests := []struct {
 		name string
+		old  *Memcached
 		mc   *Memcached
 		want admission.Warnings
 	}{
@@ -1794,14 +1803,191 @@ func TestValidationWarnings(t *testing.T) {
 			mc:   tlsCR(testImageMemcachedLatest, &TLSSpec{Enabled: true, CertificateSecretRef: secretRef, EnableClientCert: true}),
 			want: admission.Warnings{deprecation, unknownImage},
 		},
+		{
+			name: "monitoring with SASL on create is an error, not a warning",
+			mc:   monitoringWithSASL,
+		},
+		{
+			name: "monitoring with SASL introduced by an update is an error, not a warning",
+			old:  newTestMemcached(withMonitoring(true)),
+			mc:   monitoringWithSASL,
+		},
+		{
+			name: "monitoring with SASL before and after an update, tls nil",
+			old:  monitoringWithSASL,
+			mc:   monitoringWithSASL,
+			want: admission.Warnings{monitoringWithSASLWarning},
+		},
+		{
+			name: "monitoring with SASL removed by an update",
+			old:  monitoringWithSASL,
+			mc:   newTestMemcached(withMonitoring(true)),
+		},
+		{
+			name: "every warning, in order",
+			old:  monitoringWithSASL,
+			mc:   everyWarning,
+			want: admission.Warnings{monitoringWithSASLWarning, deprecation, unknownImage, exporterCert},
+		},
+		{
+			name: "monitoring and clientAuth required with certificateSecretRef",
+			mc:   newTestMemcached(withMonitoring(true), withTLSSpec(required)),
+			want: admission.Warnings{exporterCert},
+		},
+		{
+			name: "monitoring and clientAuth required with issuerRef",
+			mc: newTestMemcached(withMonitoring(true), withTLSSpec(&TLSSpec{
+				Enabled: true, IssuerRef: &TLSIssuerRef{Name: testIssuerName}, ClientAuth: clientAuthPtr(TLSClientAuthRequired),
+			})),
+		},
+		{
+			name: "monitoring and clientAuth required with both references is an error, not a warning",
+			mc: newTestMemcached(withMonitoring(true), withTLSSpec(&TLSSpec{
+				Enabled: true, CertificateSecretRef: secretRef, IssuerRef: &TLSIssuerRef{Name: testIssuerName},
+				ClientAuth: clientAuthPtr(TLSClientAuthRequired),
+			})),
+		},
+		{
+			name: "monitoring and clientAuth optional with certificateSecretRef",
+			mc: newTestMemcached(withMonitoring(true), withTLSSpec(&TLSSpec{
+				Enabled: true, CertificateSecretRef: secretRef, ClientAuth: clientAuthPtr(TLSClientAuthOptional),
+			})),
+		},
+		{
+			name: "monitoring disabled and clientAuth required with certificateSecretRef",
+			mc:   newTestMemcached(withMonitoring(false), withTLSSpec(required)),
+		},
+		{
+			name: "monitoring and clientAuth required with an empty Secret name",
+			mc: newTestMemcached(withMonitoring(true), withTLSSpec(&TLSSpec{
+				Enabled: true, ClientAuth: clientAuthPtr(TLSClientAuthRequired),
+			})),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := validationWarnings(tt.mc); !slices.Equal(got, tt.want) {
+			if got := validationWarnings(tt.old, tt.mc); !slices.Equal(got, tt.want) {
 				t.Errorf("validationWarnings() = %q, want %q", got, tt.want)
 			}
 		})
 	}
+}
+
+// monitoringWithSASLWarning is the warning for an instance that has monitoring and SASL
+// enabled before and after an update.
+const monitoringWithSASLWarning = "spec.monitoring.enabled: memcached-exporter cannot authenticate to memcached, " +
+	"so this instance reports no metrics while spec.security.sasl is enabled; disable one of the two"
+
+// monitoringAndSASL returns a Memcached that no rule but the one for monitoring with
+// SASL rejects, with each feature enabled as given.
+func monitoringAndSASL(monitoring, sasl bool, opts ...func(*Memcached)) *Memcached {
+	mc := newTestMemcached(withMonitoring(monitoring), withSASL(sasl))
+	mc.Spec.Security.SASL.CredentialsSecretRef = corev1.LocalObjectReference{Name: testSASLSecretName}
+	for _, opt := range opts {
+		opt(mc)
+	}
+	return mc
+}
+
+// requireMonitoringWithSASLError fails the test unless err holds exactly the error for
+// monitoring with SASL.
+func requireMonitoringWithSASLError(t *testing.T, err error) {
+	t.Helper()
+	const want = "monitoring cannot be combined with spec.security.sasl: memcached-exporter cannot authenticate " +
+		"to memcached, so it would report no metrics; disable one of the two"
+
+	var status *apierrors.StatusError
+	if !errors.As(err, &status) {
+		t.Fatalf("error = %v, want a StatusError", err)
+	}
+	causes := status.ErrStatus.Details.Causes
+	if len(causes) != 1 {
+		t.Fatalf("got %d errors, want 1: %v", len(causes), causes)
+	}
+	if causes[0].Field != "spec.monitoring.enabled" || causes[0].Type != metav1.CauseType(field.ErrorTypeInvalid) {
+		t.Errorf("error at %s of type %s, want spec.monitoring.enabled of type %s", causes[0].Field, causes[0].Type, field.ErrorTypeInvalid)
+	}
+	if causes[0].Message != "Invalid value: true: "+want {
+		t.Errorf("error message = %q, want %q", causes[0].Message, "Invalid value: true: "+want)
+	}
+}
+
+func TestValidateMonitoringWithSASL(t *testing.T) {
+	v := &MemcachedCustomValidator{}
+	ctx := context.Background()
+	tls := withTLSSpec(&TLSSpec{Enabled: true, CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSCertSecretName}})
+
+	for name, mc := range map[string]*Memcached{
+		"without TLS": monitoringAndSASL(true, true),
+		"with TLS":    monitoringAndSASL(true, true, tls),
+	} {
+		t.Run("create with both is rejected without a warning, "+name, func(t *testing.T) {
+			warnings, err := v.ValidateCreate(ctx, mc)
+			requireMonitoringWithSASLError(t, err)
+			if warnings != nil {
+				t.Errorf("warnings = %q, want none", warnings)
+			}
+		})
+	}
+
+	monitoringNil := monitoringAndSASL(false, true)
+	monitoringNil.Spec.Monitoring = nil
+	for name, mc := range map[string]*Memcached{
+		"monitoring with security nil":  newTestMemcached(withMonitoring(true)),
+		"monitoring with sasl nil":      newTestMemcached(withMonitoring(true), withSecurity()),
+		"monitoring with SASL disabled": monitoringAndSASL(true, false),
+		"SASL with monitoring nil":      monitoringNil,
+		"SASL with monitoring disabled": monitoringAndSASL(false, true),
+	} {
+		t.Run("create is admitted, "+name, func(t *testing.T) {
+			if warnings, err := v.ValidateCreate(ctx, mc); err != nil || warnings != nil {
+				t.Errorf("ValidateCreate() = %q, %v, want no warning and no error", warnings, err)
+			}
+		})
+	}
+
+	for name, oldObj := range map[string]*Memcached{
+		"neither feature":  newTestMemcached(),
+		"only monitoring":  monitoringAndSASL(true, false),
+		"only SASL":        monitoringAndSASL(false, true),
+		"no stored object": nil,
+	} {
+		t.Run("update is rejected, old has "+name, func(t *testing.T) {
+			warnings, err := v.ValidateUpdate(ctx, oldObj, monitoringAndSASL(true, true))
+			requireMonitoringWithSASLError(t, err)
+			if warnings != nil {
+				t.Errorf("warnings = %q, want none", warnings)
+			}
+		})
+	}
+
+	for name, mc := range map[string]*Memcached{
+		"without TLS": monitoringAndSASL(true, true),
+		"with TLS":    monitoringAndSASL(true, true, tls),
+	} {
+		t.Run("update of an instance that had both is admitted with a warning, "+name, func(t *testing.T) {
+			warnings, err := v.ValidateUpdate(ctx, monitoringAndSASL(true, true), mc)
+			if err != nil {
+				t.Fatalf("ValidateUpdate() error = %v, want nil", err)
+			}
+			if !slices.Equal(warnings, admission.Warnings{monitoringWithSASLWarning}) {
+				t.Errorf("ValidateUpdate() warnings = %q, want %q", warnings, monitoringWithSASLWarning)
+			}
+		})
+	}
+
+	t.Run("update of an instance that had both still fails on another rule", func(t *testing.T) {
+		mc := monitoringAndSASL(true, true)
+		mc.Spec.Security.SASL.CredentialsSecretRef.Name = ""
+
+		_, err := v.ValidateUpdate(ctx, monitoringAndSASL(true, true), mc)
+		if err == nil || !strings.Contains(err.Error(), "spec.security.sasl.credentialsSecretRef.name") {
+			t.Fatalf("ValidateUpdate() error = %v, want one at spec.security.sasl.credentialsSecretRef.name", err)
+		}
+		if strings.Contains(err.Error(), "spec.monitoring.enabled") {
+			t.Errorf("ValidateUpdate() error = %v, want none at spec.monitoring.enabled", err)
+		}
+	})
 }
 
 func TestValidateCreateAndUpdate_ReturnTLSWarnings(t *testing.T) {

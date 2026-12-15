@@ -952,7 +952,7 @@ func TestDefaultThenValidate_AutoscalingEnabled(t *testing.T) {
 		t.Fatalf("defaulting error: %v", err)
 	}
 
-	if err := validateMemcached(mc); err != nil {
+	if err := validateMemcached(nil, mc); err != nil {
 		t.Errorf("expected no validation error after defaulting autoscaling CR, got: %v", err)
 	}
 }
@@ -984,7 +984,7 @@ func TestDefaultThenValidate_AutoscalingWithExplicitReplicas(t *testing.T) {
 		t.Errorf("expected replicas to be preserved (3), got %v", mc.Spec.Replicas)
 	}
 
-	if err := validateMemcached(mc); err == nil {
+	if err := validateMemcached(nil, mc); err == nil {
 		t.Error("expected validation error for replicas + autoscaling conflict, got nil")
 	}
 }
@@ -1002,7 +1002,7 @@ func TestDefaultThenValidate_NoAutoscaling(t *testing.T) {
 		t.Errorf("expected replicas=1, got %v", mc.Spec.Replicas)
 	}
 
-	if err := validateMemcached(mc); err != nil {
+	if err := validateMemcached(nil, mc); err != nil {
 		t.Errorf("expected no validation error after defaulting minimal CR, got: %v", err)
 	}
 }

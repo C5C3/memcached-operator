@@ -302,6 +302,8 @@ spec:
 - **`security.sasl.enabled: true`** -- Adds the `-Y /etc/memcached/sasl/password-file` flag to the memcached process. The credentials Secret is mounted read-only at `/etc/memcached/sasl/`.
 - **`credentialsSecretRef.name`** -- References the Secret containing the `password-file` key. The Secret must exist before the CR is applied. The validating webhook rejects the CR if this field is empty when SASL is enabled.
 
+The webhook also rejects SASL together with `monitoring.enabled: true`: memcached-exporter cannot authenticate to memcached, so it would report no metrics.
+
 **Resources created:**
 
 - **StatefulSet** `memcached-sasl` -- 2 replicas with memcached args including `-Y /etc/memcached/sasl/password-file` and a read-only volume mount for the SASL Secret

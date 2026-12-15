@@ -1081,8 +1081,9 @@ var _ = Describe("CRD Validation: MemcachedStatus and printer columns", func() {
 					PodSecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: &runAsNonRoot,
 					},
+					// The webhook rejects enabled SASL together with monitoring.
 					SASL: &memcachedv1beta1.SASLSpec{
-						Enabled: true,
+						Enabled: false,
 						CredentialsSecretRef: corev1.LocalObjectReference{
 							Name: "sasl-creds",
 						},
@@ -1115,7 +1116,7 @@ var _ = Describe("CRD Validation: MemcachedStatus and printer columns", func() {
 			Expect(fetched.Spec.Memcached.MaxMemoryMB).To(Equal(int32(128)))
 			Expect(*fetched.Spec.HighAvailability.AntiAffinityPreset).To(Equal(memcachedv1beta1.AntiAffinityPresetHard))
 			Expect(fetched.Spec.Monitoring.Enabled).To(BeTrue())
-			Expect(fetched.Spec.Security.SASL.Enabled).To(BeTrue())
+			Expect(fetched.Spec.Security.SASL.CredentialsSecretRef.Name).To(Equal("sasl-creds"))
 			Expect(fetched.Spec.Security.TLS.Enabled).To(BeTrue())
 			Expect(fetched.Spec.Security.NetworkPolicy).NotTo(BeNil())
 			Expect(fetched.Spec.Security.NetworkPolicy.Enabled).To(BeTrue())

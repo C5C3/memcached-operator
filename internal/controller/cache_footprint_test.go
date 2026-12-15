@@ -31,7 +31,7 @@ const (
 	// footprintObjects is the number of Memcached instances, and so of objects per kind,
 	// the footprint spec creates.
 	footprintObjects = 100
-	// footprintSecretBytes is the payload size of each SASL Secret.
+	// footprintSecretBytes is the size of the random tls.key in each TLS Secret.
 	footprintSecretBytes = 16384
 	// footprintSecretBytesLimit is the bound on the cached bytes per Secret: a cached
 	// payload alone would exceed it.
@@ -122,14 +122,15 @@ func measureCache(kind footprintKind, namespace string) (int64, int) {
 	return after - before, listed
 }
 
-// footprintMemcached creates the SASL Secret for a Memcached named name in namespace and
-// returns a Memcached with SASL, autoscaling, the PodDisruptionBudget, the ServiceMonitor,
+// footprintMemcached creates the TLS Secret for a Memcached named name in namespace and
+// returns a Memcached with TLS, autoscaling, the PodDisruptionBudget, the ServiceMonitor,
 // and the NetworkPolicy enabled.
 func footprintMemcached(name, namespace string) *memcachedv1beta1.Memcached {
 	payload := make([]byte, footprintSecretBytes)
 	_, err := rand.Read(payload)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred())
-	secret := newSASLSecret(name+"-sasl", string(payload))
+	secret := newTLSSecret(name + "-tls")
+	secret.Data["tls.key"] = payload
 	secret.Namespace = namespace
 	ExpectWithOffset(1, k8sClient.Create(ctx, secret)).To(Succeed())
 
@@ -146,7 +147,7 @@ func footprintMemcached(name, namespace string) *memcachedv1beta1.Memcached {
 		ServiceMonitor: &memcachedv1beta1.ServiceMonitorSpec{},
 	}
 	mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
-		SASL:          saslSpec(secret.Name),
+		TLS:           tlsSpec(secret.Name),
 		NetworkPolicy: &memcachedv1beta1.NetworkPolicySpec{Enabled: true},
 	}
 	return mc
@@ -159,7 +160,7 @@ var _ = Describe("Manager cache footprint", Label("footprint"), func() {
 
 		for i := range footprintObjects {
 			mc := footprintMemcached(fmt.Sprintf("cache-%03d", i), populated)
-			Expect(mc.IsSASLEnabled()).To(BeTrue())
+			Expect(mc.IsTLSEnabled()).To(BeTrue())
 			Expect(mc.IsAutoscalingEnabled()).To(BeTrue())
 			Expect(mc.IsPDBEnabled()).To(BeTrue())
 			Expect(mc.IsServiceMonitorEnabled()).To(BeTrue())
