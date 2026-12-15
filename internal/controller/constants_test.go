@@ -7,6 +7,7 @@ const (
 	testAnnotationValuePrometheusScrape = "true"
 	testCACertKey                       = "ca.crt"
 	testCACertPath                      = "ca.crt"
+	testCertManagerGroup                = "cert-manager.io"
 	testCustomMaxConnectionsArg         = "2048"
 	testCustomMaxMemoryArg              = "256"
 	testDefaultMaxConnectionsArg        = "1024"

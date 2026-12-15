@@ -44,12 +44,12 @@ tests:
           path: metadata.labels["app.kubernetes.io/managed-by"]
           value: Helm
 
-  - it: should have exactly 12 RBAC rules
+  - it: should have exactly 13 RBAC rules
     documentIndex: 0
     asserts:
       - lengthEqual:
           path: rules
-          count: 12
+          count: 13
 
   # -- Memcached CR rules --
   - it: should grant full CRUD on memcacheds
@@ -202,6 +202,25 @@ tests:
               - monitoring.coreos.com
             resources:
               - servicemonitors
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - patch
+              - update
+              - watch
+
+  - it: should grant full CRUD on cert-manager certificates
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - cert-manager.io
+            resources:
+              - certificates
             verbs:
               - create
               - delete
