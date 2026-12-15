@@ -1,0 +1,36 @@
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-client-auth-ca
+status:
+  conditions:
+    - type: Ready
+      status: "True"
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-client-auth-other-ca
+status:
+  conditions:
+    - type: Ready
+      status: "True"
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-client-auth-client
+status:
+  conditions:
+    - type: Ready
+      status: "True"
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-client-auth-other-client
+status:
+  conditions:
+    - type: Ready
+      status: "True"

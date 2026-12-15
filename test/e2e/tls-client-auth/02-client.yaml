@@ -1,0 +1,87 @@
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: test-client-auth-client
+spec:
+  restartPolicy: Never
+  containers:
+    - name: client
+      image: "python:3.13-alpine"
+      command: ["python3", "-c"]
+      args:
+        - |
+          import socket, ssl, time
+
+          HOST = "test-client-auth"
+
+          def connect(client_dir):
+              ctx = ssl.create_default_context(cafile="/server/ca.crt")
+              if client_dir:
+                  ctx.load_cert_chain(client_dir + "/tls.crt", client_dir + "/tls.key")
+              raw = socket.create_connection((HOST, 11211), 5)
+              return ctx.wrap_socket(raw, server_hostname=HOST)
+
+          def version(client_dir):
+              with connect(client_dir) as s:
+                  s.sendall(b"version\r\n")
+                  return s.recv(64)
+
+          # 1. Without a client certificate memcached answers.
+          #    Retries while the Service name does not resolve yet.
+          deadline = time.monotonic() + 60
+          while True:
+              try:
+                  reply = version(None)
+                  break
+              except (socket.gaierror, ConnectionRefusedError, TimeoutError):
+                  if time.monotonic() > deadline:
+                      raise
+                  time.sleep(2)
+          assert reply.startswith(b"VERSION "), reply
+          print("without client certificate:", reply.decode().strip())
+
+          # 2. With a certificate from the server's CA memcached answers.
+          reply = version("/client")
+          assert reply.startswith(b"VERSION "), reply
+          print("with a certificate from the server's CA:", reply.decode().strip())
+
+          # 3. With a certificate from another CA memcached ends the handshake
+          #    with the alert "unknown ca". In TLS 1.3 the client's side of the
+          #    handshake is done before memcached has checked the certificate,
+          #    so the alert arrives with the first read. The script reads before
+          #    it sends: a command sent first can be answered with a connection
+          #    reset that hides the alert.
+          try:
+              with connect("/other-client") as s:
+                  reply = s.recv(64)
+          except ssl.SSLError as e:
+              assert e.reason == "TLSV1_ALERT_UNKNOWN_CA", e
+              print("with a certificate from another CA:", e.reason)
+          except TimeoutError:
+              raise AssertionError("memcached accepts a certificate from another CA")
+          else:
+              raise AssertionError(f"unexpected reply with a certificate from another CA: {reply!r}")
+      volumeMounts:
+        - name: server-ca
+          mountPath: /server
+          readOnly: true
+        - name: client
+          mountPath: /client
+          readOnly: true
+        - name: other-client
+          mountPath: /other-client
+          readOnly: true
+  volumes:
+    - name: server-ca
+      secret:
+        secretName: test-client-auth-tls
+        items:
+          - key: ca.crt
+            path: ca.crt
+    - name: client
+      secret:
+        secretName: test-client-auth-client
+    - name: other-client
+      secret:
+        secretName: test-client-auth-other-client

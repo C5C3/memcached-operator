@@ -1,0 +1,76 @@
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: test-client-auth-selfsigned
+spec:
+  selfSigned: {}
+---
+# The server's CA. The Memcached's issuerRef names its Issuer, so memcached
+# verifies client certificates against this CA.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-client-auth-ca
+spec:
+  isCA: true
+  commonName: test-client-auth-ca
+  secretName: test-client-auth-ca
+  issuerRef:
+    name: test-client-auth-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: test-client-auth-ca
+spec:
+  ca:
+    secretName: test-client-auth-ca
+---
+# Another CA, which memcached does not trust.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-client-auth-other-ca
+spec:
+  isCA: true
+  commonName: test-client-auth-other-ca
+  secretName: test-client-auth-other-ca
+  issuerRef:
+    name: test-client-auth-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: test-client-auth-other-ca
+spec:
+  ca:
+    secretName: test-client-auth-other-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-client-auth-client
+spec:
+  secretName: test-client-auth-client
+  commonName: test-client-auth-client
+  usages:
+    - client auth
+  issuerRef:
+    name: test-client-auth-ca
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-client-auth-other-client
+spec:
+  secretName: test-client-auth-other-client
+  commonName: test-client-auth-other-client
+  usages:
+    - client auth
+  issuerRef:
+    name: test-client-auth-other-ca
+    kind: Issuer

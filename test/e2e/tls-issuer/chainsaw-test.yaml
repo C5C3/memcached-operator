@@ -1,0 +1,60 @@
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: tls-issuer
+spec:
+  description: >
+    Verify that a v1beta1 Memcached with spec.security.tls.issuerRef gets a cert-manager
+    Certificate <name>-tls controlled by the Memcached, that the Certificate becomes
+    Ready and the Memcached Ready=True, that a client verifying the server against
+    ca.crt from the Secret <name>-tls under the name <name>.<namespace>.svc gets a
+    VERSION reply on 11211, and that switching the CR to certificateSecretRef with the
+    same Secret deletes the Certificate, keeps the Secret, and keeps Ready=True.
+  timeouts:
+    apply: 30s
+    assert: 120s
+    delete: 30s
+    error: 30s
+  steps:
+    - name: create-issuer
+      try:
+        - apply:
+            file: 00-issuer.yaml
+    - name: create-memcached-cr
+      try:
+        - apply:
+            file: 01-memcached.yaml
+    - name: assert-certificate-ready
+      try:
+        - assert:
+            file: 01-assert-certificate.yaml
+    - name: assert-status-ready
+      try:
+        - assert:
+            file: 01-assert-status.yaml
+    - name: connect-tls-client
+      try:
+        - apply:
+            file: 02-tls-client.yaml
+        - assert:
+            file: 02-assert-tls-client.yaml
+      catch:
+        - podLogs:
+            name: test-issuer-client
+    - name: switch-to-certificate-secret-ref
+      try:
+        - patch:
+            file: 03-patch-certificate-secret-ref.yaml
+    - name: assert-certificate-deleted
+      try:
+        - error:
+            file: 03-error-certificate-gone.yaml
+    - name: assert-secret-kept
+      try:
+        - assert:
+            file: 03-assert-secret.yaml
+    - name: assert-status-still-ready
+      try:
+        - assert:
+            file: 01-assert-status.yaml
