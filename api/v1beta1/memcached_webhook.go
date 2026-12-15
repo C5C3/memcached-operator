@@ -28,6 +28,13 @@ const (
 	DefaultServiceMonitorScrapeTimeout   = "10s"
 	DefaultAutoscalingCPUUtilization     = int32(80)
 	DefaultScaleDownStabilizationSeconds = int32(300)
+	// TLSSecretSuffix is appended to the Memcached name to name the cert-manager
+	// Certificate and its Secret when spec.security.tls.issuerRef is set.
+	TLSSecretSuffix = "-tls"
+	// DefaultIssuerKind and DefaultIssuerGroup are the issuerRef kind and group the
+	// CRD schema defaults, and the controller falls back to for empty values.
+	DefaultIssuerKind  = "Issuer"
+	DefaultIssuerGroup = "cert-manager.io"
 )
 
 // log is for logging in this package.

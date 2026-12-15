@@ -1765,6 +1765,7 @@ spec:
                         description: |-
                           CertificateSecretRef is a reference to the Secret containing TLS certificates.
                           The Secret must contain "tls.crt", "tls.key", and optionally "ca.crt" keys.
+                          Mutually exclusive with IssuerRef.
                         properties:
                           name:
                             default: ""
@@ -1777,15 +1778,49 @@ spec:
                             type: string
                         type: object
                         x-kubernetes-map-type: atomic
+                      clientAuth:
+                        description: |-
+                          ClientAuth selects how Memcached treats client certificates: "none",
+                          "optional", or "required". Unset means "required" when EnableClientCert is
+                          true and "none" otherwise.
+                        enum:
+                        - none
+                        - optional
+                        - required
+                        type: string
                       enableClientCert:
                         description: |-
                           EnableClientCert controls whether mutual TLS (mTLS) is required.
                           When true, Memcached will require clients to present a valid TLS certificate.
                           The CA certificate in the Secret (ca.crt) will be used to verify client certificates.
+                          Deprecated: use clientAuth: required.
                         type: boolean
                       enabled:
                         description: Enabled controls whether TLS encryption is active.
                         type: boolean
+                      issuerRef:
+                        description: |-
+                          IssuerRef names the cert-manager issuer that signs the server certificate.
+                          When set, the operator reconciles a cert-manager Certificate named
+                          "<memcached name>-tls" whose Secret has the same name.
+                          Mutually exclusive with CertificateSecretRef.
+                        properties:
+                          group:
+                            default: cert-manager.io
+                            description: Group is the API group of the issuer.
+                            type: string
+                          kind:
+                            default: Issuer
+                            description: Kind is the kind of the issuer, such as Issuer
+                              or ClusterIssuer.
+                            type: string
+                          name:
+                            description: Name is the name of the issuer.
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
                     type: object
                 type: object
               service:
@@ -3630,6 +3665,7 @@ spec:
                         description: |-
                           CertificateSecretRef is a reference to the Secret containing TLS certificates.
                           The Secret must contain "tls.crt", "tls.key", and optionally "ca.crt" keys.
+                          Mutually exclusive with IssuerRef.
                         properties:
                           name:
                             default: ""
@@ -3642,15 +3678,49 @@ spec:
                             type: string
                         type: object
                         x-kubernetes-map-type: atomic
+                      clientAuth:
+                        description: |-
+                          ClientAuth selects how Memcached treats client certificates: "none",
+                          "optional", or "required". Unset means "required" when EnableClientCert is
+                          true and "none" otherwise.
+                        enum:
+                        - none
+                        - optional
+                        - required
+                        type: string
                       enableClientCert:
                         description: |-
                           EnableClientCert controls whether mutual TLS (mTLS) is required.
                           When true, Memcached will require clients to present a valid TLS certificate.
                           The CA certificate in the Secret (ca.crt) will be used to verify client certificates.
+                          Deprecated: use clientAuth: required.
                         type: boolean
                       enabled:
                         description: Enabled controls whether TLS encryption is active.
                         type: boolean
+                      issuerRef:
+                        description: |-
+                          IssuerRef names the cert-manager issuer that signs the server certificate.
+                          When set, the operator reconciles a cert-manager Certificate named
+                          "<memcached name>-tls" whose Secret has the same name.
+                          Mutually exclusive with CertificateSecretRef.
+                        properties:
+                          group:
+                            default: cert-manager.io
+                            description: Group is the API group of the issuer.
+                            type: string
+                          kind:
+                            default: Issuer
+                            description: Kind is the kind of the issuer, such as Issuer
+                              or ClusterIssuer.
+                            type: string
+                          name:
+                            description: Name is the name of the issuer.
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
                     type: object
                 type: object
               service:

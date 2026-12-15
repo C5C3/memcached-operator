@@ -196,6 +196,38 @@ type SASLSpec struct {
 	CredentialsSecretRef corev1.LocalObjectReference `json:"credentialsSecretRef,omitempty"`
 }
 
+// TLSClientAuth selects how Memcached treats client certificates.
+// +kubebuilder:validation:Enum=none;optional;required
+type TLSClientAuth string
+
+const (
+	// TLSClientAuthNone accepts every client and asks for no certificate.
+	TLSClientAuthNone TLSClientAuth = "none"
+	// TLSClientAuthOptional accepts clients without a certificate and verifies a
+	// certificate a client presents against ca.crt.
+	TLSClientAuthOptional TLSClientAuth = "optional"
+	// TLSClientAuthRequired refuses every client that presents no certificate or
+	// one that ca.crt does not verify.
+	TLSClientAuthRequired TLSClientAuth = "required"
+)
+
+// TLSIssuerRef names the cert-manager issuer that signs the server certificate.
+type TLSIssuerRef struct {
+	// Name is the name of the issuer.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Kind is the kind of the issuer, such as Issuer or ClusterIssuer.
+	// +kubebuilder:default=Issuer
+	// +optional
+	Kind string `json:"kind,omitempty"`
+
+	// Group is the API group of the issuer.
+	// +kubebuilder:default=cert-manager.io
+	// +optional
+	Group string `json:"group,omitempty"`
+}
+
 // TLSSpec defines TLS encryption configuration.
 type TLSSpec struct {
 	// Enabled controls whether TLS encryption is active.
@@ -204,14 +236,29 @@ type TLSSpec struct {
 
 	// CertificateSecretRef is a reference to the Secret containing TLS certificates.
 	// The Secret must contain "tls.crt", "tls.key", and optionally "ca.crt" keys.
+	// Mutually exclusive with IssuerRef.
 	// +optional
 	CertificateSecretRef corev1.LocalObjectReference `json:"certificateSecretRef,omitempty"`
 
 	// EnableClientCert controls whether mutual TLS (mTLS) is required.
 	// When true, Memcached will require clients to present a valid TLS certificate.
 	// The CA certificate in the Secret (ca.crt) will be used to verify client certificates.
+	// Deprecated: use clientAuth: required.
 	// +optional
 	EnableClientCert bool `json:"enableClientCert,omitempty"`
+
+	// IssuerRef names the cert-manager issuer that signs the server certificate.
+	// When set, the operator reconciles a cert-manager Certificate named
+	// "<memcached name>-tls" whose Secret has the same name.
+	// Mutually exclusive with CertificateSecretRef.
+	// +optional
+	IssuerRef *TLSIssuerRef `json:"issuerRef,omitempty,omitzero"`
+
+	// ClientAuth selects how Memcached treats client certificates: "none",
+	// "optional", or "required". Unset means "required" when EnableClientCert is
+	// true and "none" otherwise.
+	// +optional
+	ClientAuth *TLSClientAuth `json:"clientAuth,omitempty,omitzero"`
 }
 
 // NetworkPolicySpec defines the NetworkPolicy configuration for Memcached.
@@ -363,6 +410,42 @@ func (mc *Memcached) IsTLSEnabled() bool {
 	return mc.Spec.Security != nil &&
 		mc.Spec.Security.TLS != nil &&
 		mc.Spec.Security.TLS.Enabled
+}
+
+// IsTLSIssuerEnabled returns true when TLS is enabled and spec.security.tls.issuerRef
+// is set, so the operator reconciles a cert-manager Certificate for the instance.
+func (mc *Memcached) IsTLSIssuerEnabled() bool {
+	return mc.IsTLSEnabled() && mc.Spec.Security.TLS.IssuerRef != nil
+}
+
+// TLSSecretName returns the name of the Secret that holds the TLS certificate:
+// "<name>-tls" when spec.security.tls.issuerRef is set, and
+// spec.security.tls.certificateSecretRef.name otherwise. It returns "" when
+// spec.security or spec.security.tls is nil.
+func (mc *Memcached) TLSSecretName() string {
+	if mc.Spec.Security == nil || mc.Spec.Security.TLS == nil {
+		return ""
+	}
+	if mc.Spec.Security.TLS.IssuerRef != nil {
+		return mc.Name + TLSSecretSuffix
+	}
+	return mc.Spec.Security.TLS.CertificateSecretRef.Name
+}
+
+// ClientAuthMode returns how Memcached treats client certificates: clientAuth when
+// it is set, "required" when only the deprecated enableClientCert is true, and
+// "none" otherwise, including for a nil receiver.
+func (t *TLSSpec) ClientAuthMode() TLSClientAuth {
+	switch {
+	case t == nil:
+		return TLSClientAuthNone
+	case t.ClientAuth != nil:
+		return *t.ClientAuth
+	case t.EnableClientCert:
+		return TLSClientAuthRequired
+	default:
+		return TLSClientAuthNone
+	}
 }
 
 // IsSASLEnabled returns true when SASL authentication is explicitly enabled.

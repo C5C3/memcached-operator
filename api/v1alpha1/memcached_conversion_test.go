@@ -381,6 +381,71 @@ func TestRoundTrip_MinimalObject_PreservesNils(t *testing.T) {
 	}
 }
 
+// tlsMemcached returns a v1alpha1 Memcached whose spec.security.tls is tls.
+func tlsMemcached(tls *TLSSpec) *Memcached {
+	return &Memcached{
+		ObjectMeta: metav1.ObjectMeta{Name: testMinimalObjectName, Namespace: testNamespaceDefault},
+		Spec:       MemcachedSpec{Security: &SecuritySpec{TLS: tls}},
+	}
+}
+
+func TestRoundTrip_TLSIssuerRefAndClientAuth(t *testing.T) {
+	optional := TLSClientAuthOptional
+	original := tlsMemcached(&TLSSpec{
+		Enabled:    true,
+		IssuerRef:  &TLSIssuerRef{Name: testIssuerName, Kind: testIssuerKindCluster, Group: testIssuerGroupCustom},
+		ClientAuth: &optional,
+	})
+
+	hub := &v1beta1.Memcached{}
+	if err := original.ConvertTo(hub); err != nil {
+		t.Fatalf("ConvertTo failed: %v", err)
+	}
+	hubTLS := hub.Spec.Security.TLS
+	if hubTLS.IssuerRef == nil || *hubTLS.IssuerRef != (v1beta1.TLSIssuerRef{Name: testIssuerName, Kind: testIssuerKindCluster, Group: testIssuerGroupCustom}) {
+		t.Errorf("hub issuerRef = %+v, want ca/ClusterIssuer/example.com", hubTLS.IssuerRef)
+	}
+	if hubTLS.ClientAuth == nil || *hubTLS.ClientAuth != v1beta1.TLSClientAuthOptional {
+		t.Errorf("hub clientAuth = %v, want optional", hubTLS.ClientAuth)
+	}
+
+	roundTripped := &Memcached{}
+	if err := roundTripped.ConvertFrom(hub); err != nil {
+		t.Fatalf("ConvertFrom failed: %v", err)
+	}
+	if !reflect.DeepEqual(original.Spec, roundTripped.Spec) {
+		t.Errorf("Spec not equal after round trip.\nOriginal: %+v\nRoundTripped: %+v", original.Spec.Security.TLS, roundTripped.Spec.Security.TLS)
+	}
+}
+
+func TestRoundTrip_TLSWithoutIssuerRefOrClientAuth_KeepsNils(t *testing.T) {
+	original := tlsMemcached(&TLSSpec{
+		Enabled:              true,
+		CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSSecretName},
+		EnableClientCert:     true,
+	})
+
+	hub := &v1beta1.Memcached{}
+	if err := original.ConvertTo(hub); err != nil {
+		t.Fatalf("ConvertTo failed: %v", err)
+	}
+	if hub.Spec.Security.TLS.IssuerRef != nil || hub.Spec.Security.TLS.ClientAuth != nil {
+		t.Errorf("hub issuerRef = %v, clientAuth = %v, want both nil", hub.Spec.Security.TLS.IssuerRef, hub.Spec.Security.TLS.ClientAuth)
+	}
+
+	roundTripped := &Memcached{}
+	if err := roundTripped.ConvertFrom(hub); err != nil {
+		t.Fatalf("ConvertFrom failed: %v", err)
+	}
+	if roundTripped.Spec.Security.TLS.IssuerRef != nil || roundTripped.Spec.Security.TLS.ClientAuth != nil {
+		t.Errorf("issuerRef = %v, clientAuth = %v after round trip, want both nil",
+			roundTripped.Spec.Security.TLS.IssuerRef, roundTripped.Spec.Security.TLS.ClientAuth)
+	}
+	if !reflect.DeepEqual(original.Spec, roundTripped.Spec) {
+		t.Errorf("Spec not equal after round trip.\nOriginal: %+v\nRoundTripped: %+v", original.Spec.Security.TLS, roundTripped.Spec.Security.TLS)
+	}
+}
+
 func TestRoundTrip_ObjectMeta_Preserved(t *testing.T) {
 	original := &Memcached{
 		ObjectMeta: metav1.ObjectMeta{

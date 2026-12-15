@@ -188,7 +188,7 @@ func convertSecurityTo(src *SecuritySpec) v1beta1.SecuritySpec {
 		dst.SASL = &s
 	}
 	if src.TLS != nil {
-		t := v1beta1.TLSSpec(*src.TLS)
+		t := convertTLSTo(src.TLS)
 		dst.TLS = &t
 	}
 	if src.NetworkPolicy != nil {
@@ -208,12 +208,50 @@ func convertSecurityFrom(src *v1beta1.SecuritySpec) SecuritySpec {
 		dst.SASL = &s
 	}
 	if src.TLS != nil {
-		t := TLSSpec(*src.TLS)
+		t := convertTLSFrom(src.TLS)
 		dst.TLS = &t
 	}
 	if src.NetworkPolicy != nil {
 		n := NetworkPolicySpec(*src.NetworkPolicy)
 		dst.NetworkPolicy = &n
+	}
+	return dst
+}
+
+// convertTLSTo converts a v1alpha1 TLSSpec to v1beta1. IssuerRef and ClientAuth
+// point to version-specific types, so they are converted one by one and stay nil
+// when unset.
+func convertTLSTo(src *TLSSpec) v1beta1.TLSSpec {
+	dst := v1beta1.TLSSpec{
+		Enabled:              src.Enabled,
+		CertificateSecretRef: src.CertificateSecretRef,
+		EnableClientCert:     src.EnableClientCert,
+	}
+	if src.IssuerRef != nil {
+		ref := v1beta1.TLSIssuerRef(*src.IssuerRef)
+		dst.IssuerRef = &ref
+	}
+	if src.ClientAuth != nil {
+		mode := v1beta1.TLSClientAuth(*src.ClientAuth)
+		dst.ClientAuth = &mode
+	}
+	return dst
+}
+
+// convertTLSFrom converts a v1beta1 TLSSpec to v1alpha1, the reverse of convertTLSTo.
+func convertTLSFrom(src *v1beta1.TLSSpec) TLSSpec {
+	dst := TLSSpec{
+		Enabled:              src.Enabled,
+		CertificateSecretRef: src.CertificateSecretRef,
+		EnableClientCert:     src.EnableClientCert,
+	}
+	if src.IssuerRef != nil {
+		ref := TLSIssuerRef(*src.IssuerRef)
+		dst.IssuerRef = &ref
+	}
+	if src.ClientAuth != nil {
+		mode := TLSClientAuth(*src.ClientAuth)
+		dst.ClientAuth = &mode
 	}
 	return dst
 }

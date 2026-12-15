@@ -113,6 +113,103 @@ func TestMemcached_IsTLSEnabled(t *testing.T) {
 	}
 }
 
+// withTLSSpec sets spec.security.tls to tls.
+func withTLSSpec(tls *TLSSpec) func(*Memcached) {
+	return func(mc *Memcached) {
+		withSecurity()(mc)
+		mc.Spec.Security.TLS = tls
+	}
+}
+
+func TestMemcached_IsTLSIssuerEnabled(t *testing.T) {
+	issuer := &TLSIssuerRef{Name: "ca"}
+	tests := []struct {
+		name string
+		mc   *Memcached
+		want bool
+	}{
+		{"nil Security", newTestMemcached(), false},
+		{"nil TLS", newTestMemcached(withSecurity()), false},
+		{"TLS enabled without issuerRef", newTestMemcached(withTLS(true)), false},
+		{"TLS disabled with issuerRef", newTestMemcached(withTLSSpec(&TLSSpec{IssuerRef: issuer})), false},
+		{"TLS enabled with issuerRef", newTestMemcached(withTLSSpec(&TLSSpec{Enabled: true, IssuerRef: issuer})), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.mc.IsTLSIssuerEnabled(); got != tt.want {
+				t.Errorf("IsTLSIssuerEnabled() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMemcached_TLSSecretName(t *testing.T) {
+	tests := []struct {
+		name string
+		mc   *Memcached
+		want string
+	}{
+		{"nil Security", newTestMemcached(), ""},
+		{"nil TLS", newTestMemcached(withSecurity()), ""},
+		{
+			"issuerRef set",
+			newTestMemcached(withTLSSpec(&TLSSpec{Enabled: true, IssuerRef: &TLSIssuerRef{Name: "ca"}})),
+			"test" + TLSSecretSuffix,
+		},
+		{
+			"certificateSecretRef set",
+			newTestMemcached(withTLSSpec(&TLSSpec{
+				Enabled:              true,
+				CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSCertSecretName},
+			})),
+			testTLSCertSecretName,
+		},
+		{
+			"certificateSecretRef set with TLS disabled",
+			newTestMemcached(withTLSSpec(&TLSSpec{
+				CertificateSecretRef: corev1.LocalObjectReference{Name: testTLSCertSecretName},
+			})),
+			testTLSCertSecretName,
+		},
+		{"neither set", newTestMemcached(withTLS(true)), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.mc.TLSSecretName(); got != tt.want {
+				t.Errorf("TLSSecretName() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTLSSpec_ClientAuthMode(t *testing.T) {
+	mode := func(m TLSClientAuth) *TLSClientAuth { return &m }
+	tests := []struct {
+		name string
+		tls  *TLSSpec
+		want TLSClientAuth
+	}{
+		{"nil receiver", nil, TLSClientAuthNone},
+		{"neither field set", &TLSSpec{Enabled: true}, TLSClientAuthNone},
+		{"enableClientCert with clientAuth unset", &TLSSpec{EnableClientCert: true}, TLSClientAuthRequired},
+		{"clientAuth none", &TLSSpec{ClientAuth: mode(TLSClientAuthNone)}, TLSClientAuthNone},
+		{"clientAuth optional", &TLSSpec{ClientAuth: mode(TLSClientAuthOptional)}, TLSClientAuthOptional},
+		{"clientAuth required", &TLSSpec{ClientAuth: mode(TLSClientAuthRequired)}, TLSClientAuthRequired},
+		{
+			"clientAuth wins over enableClientCert",
+			&TLSSpec{EnableClientCert: true, ClientAuth: mode(TLSClientAuthOptional)},
+			TLSClientAuthOptional,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.tls.ClientAuthMode(); got != tt.want {
+				t.Errorf("ClientAuthMode() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestMemcached_IsSASLEnabled(t *testing.T) {
 	tests := []struct {
 		name string
