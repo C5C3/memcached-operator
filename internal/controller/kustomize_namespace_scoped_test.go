@@ -162,6 +162,7 @@ func TestKustomizeBuildNamespaceScoped_RolePreservesRBACRules(t *testing.T) {
 		{"servicemonitors CRUD", "- servicemonitors"},
 		{"networkpolicies CRUD", "- networkpolicies"},
 		{"poddisruptionbudgets CRUD", "- poddisruptionbudgets"},
+		{"certificates CRUD", "- certificates"},
 		{"events create", "- events"},
 	}
 

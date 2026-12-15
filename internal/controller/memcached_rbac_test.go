@@ -98,8 +98,8 @@ var _ = Describe("RBAC Manifest Verification (REQ-007)", func() {
 			Expect(role.Name).To(Equal("manager-role"))
 		})
 
-		It("should have exactly 11 rules to prevent permission creep", func() {
-			Expect(role.Rules).To(HaveLen(11), "unexpected number of rules; update this test if a new rule is legitimately needed")
+		It("should have exactly 12 rules to prevent permission creep", func() {
+			Expect(role.Rules).To(HaveLen(12), "unexpected number of rules; update this test if a new rule is legitimately needed")
 		})
 	})
 
@@ -133,6 +133,7 @@ var _ = Describe("RBAC Manifest Verification (REQ-007)", func() {
 			Entry("PodDisruptionBudgets", "policy", "poddisruptionbudgets"),
 			Entry("NetworkPolicies", "networking.k8s.io", "networkpolicies"),
 			Entry("ServiceMonitors", "monitoring.coreos.com", "servicemonitors"),
+			Entry("Certificates", "cert-manager.io", "certificates"),
 		)
 	})
 

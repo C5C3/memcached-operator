@@ -35,18 +35,22 @@ const (
 
 // Condition reason constants.
 const (
-	ConditionReasonAvailable           = "Available"
-	ConditionReasonUnavailable         = "Unavailable"
-	ConditionReasonProgressing         = "Progressing"
-	ConditionReasonProgressingComplete = "ProgressingComplete"
-	ConditionReasonDegraded            = "Degraded"
-	ConditionReasonNotDegraded         = "NotDegraded"
-	ConditionReasonSecretNotFound      = "SecretNotFound"
-	ConditionReasonReady               = "MemcachedReady"
-	ConditionReasonNotReady            = "MemcachedNotReady"
+	ConditionReasonAvailable               = "Available"
+	ConditionReasonUnavailable             = "Unavailable"
+	ConditionReasonProgressing             = "Progressing"
+	ConditionReasonProgressingComplete     = "ProgressingComplete"
+	ConditionReasonDegraded                = "Degraded"
+	ConditionReasonNotDegraded             = "NotDegraded"
+	ConditionReasonSecretNotFound          = "SecretNotFound"
+	ConditionReasonCertManagerNotAvailable = "CertManagerNotAvailable"
+	ConditionReasonReady                   = "MemcachedReady"
+	ConditionReasonNotReady                = "MemcachedNotReady"
 )
 
 const msgWaitingForStatefulSet = "Waiting for StatefulSet to be created"
+
+const msgCertManagerNotAvailable = "spec.security.tls.issuerRef is set, but the cert-manager.io/v1 Certificate API " +
+	"was not found when the operator started; install cert-manager and restart the operator"
 
 // statusConflictRequeueAfter is the delay before the pass that follows a 409 Conflict
 // on the status write.
@@ -124,14 +128,19 @@ func (rs replicaState) progressingCondition() metav1.Condition {
 	}
 }
 
-func (rs replicaState) degradedCondition(missingSecrets []string) metav1.Condition {
+func (rs replicaState) degradedCondition(missingSecrets []string, certManagerMissing bool) metav1.Condition {
 	var status metav1.ConditionStatus
 	var reason, msg string
-	if len(missingSecrets) > 0 {
+	switch {
+	case certManagerMissing:
+		status = metav1.ConditionTrue
+		reason = ConditionReasonCertManagerNotAvailable
+		msg = msgCertManagerNotAvailable
+	case len(missingSecrets) > 0:
 		status = metav1.ConditionTrue
 		reason = ConditionReasonSecretNotFound
 		msg = fmt.Sprintf("Referenced Secrets not found: %s", strings.Join(missingSecrets, ", "))
-	} else {
+	default:
 		degraded := rs.desired > 0 && rs.ready < rs.desired
 		status, reason = metav1.ConditionFalse, ConditionReasonNotDegraded
 		msg = fmt.Sprintf("All %d desired replicas are ready", rs.desired)
@@ -172,14 +181,15 @@ func (rs replicaState) readyCondition() metav1.Condition {
 // computeConditions derives status conditions from the Memcached spec and the current StatefulSet status.
 // If sts is nil (StatefulSet not yet created), it reports unavailable/progressing/degraded.
 // When missingSecrets is non-empty, the Degraded condition is set to SecretNotFound regardless of replica counts.
+// When certManagerMissing is true, the Degraded condition is set to CertManagerNotAvailable, ahead of SecretNotFound.
 // When hpaActive is true, the desired replica count is sourced from the StatefulSet status (HPA-managed)
 // rather than from mc.Spec.Replicas.
-func computeConditions(mc *memcachedv1beta1.Memcached, sts *appsv1.StatefulSet, missingSecrets []string, hpaActive bool) []metav1.Condition {
+func computeConditions(mc *memcachedv1beta1.Memcached, sts *appsv1.StatefulSet, missingSecrets []string, hpaActive, certManagerMissing bool) []metav1.Condition {
 	rs := newReplicaState(mc, sts, hpaActive)
 	return []metav1.Condition{
 		rs.availableCondition(),
 		rs.progressingCondition(),
-		rs.degradedCondition(missingSecrets),
+		rs.degradedCondition(missingSecrets, certManagerMissing),
 		rs.readyCondition(),
 	}
 }
@@ -200,10 +210,11 @@ func buildServerList(workloadName, serviceName, namespace string, replicas int32
 
 // reconcileStatus fetches the owned StatefulSet, computes conditions, and updates the Memcached status.
 // missingSecrets is the list of Secret names that could not be found during StatefulSet reconciliation.
+// certManagerMissing reports that mc needs a cert-manager Certificate the operator cannot create.
 // A 409 Conflict on the status write drops the computed status and returns
 // RequeueAfter: statusConflictRequeueAfter without an error. Any other failure returns a wrapped error
 // with a zero result.
-func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcachedv1beta1.Memcached, missingSecrets []string) (ctrl.Result, error) {
+func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcachedv1beta1.Memcached, missingSecrets []string, certManagerMissing bool) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
 	// Fetch the current StatefulSet.
@@ -218,7 +229,7 @@ func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcached
 	}
 
 	// Compute new conditions.
-	newConditions := computeConditions(mc, sts, missingSecrets, mc.IsAutoscalingEnabled())
+	newConditions := computeConditions(mc, sts, missingSecrets, mc.IsAutoscalingEnabled(), certManagerMissing)
 	for _, c := range newConditions {
 		meta.SetStatusCondition(&mc.Status.Conditions, c)
 	}

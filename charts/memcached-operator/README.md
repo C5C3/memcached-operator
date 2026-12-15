@@ -6,7 +6,7 @@ A Helm chart for the Memcached Kubernetes Operator (`memcached.c5c3.io`).
 
 - Kubernetes 1.26+
 - Helm 3.8+
-- [cert-manager](https://cert-manager.io/) (required when `webhook.enabled=true` and `certmanager.enabled=true`, which is the default)
+- [cert-manager](https://cert-manager.io/) (required when `webhook.enabled=true` and `certmanager.enabled=true`, which is the default, and for a Memcached that sets `spec.security.tls.issuerRef`)
 - Prometheus Operator CRDs (required when `serviceMonitor.enabled=true`)
 
 ## Install

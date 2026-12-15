@@ -37,6 +37,10 @@ type MemcachedReconciler struct {
 	// the reads whose objects the cache does not hold in full, such as Secret payloads.
 	// SetupWithManager sets it from the manager when it is nil.
 	APIReader client.Reader
+	// CertManagerAvailable reports whether the cert-manager Certificate API was found.
+	// SetupWithManager sets it at startup. Without it, a CR with
+	// spec.security.tls.issuerRef gets no Certificate and reports Degraded.
+	CertManagerAvailable bool
 }
 
 // liveReader returns the reader for reads that must not go through the cache.
@@ -56,6 +60,7 @@ func (r *MemcachedReconciler) liveReader() client.Reader {
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -98,6 +103,12 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	metrics.RecordInstanceInfo(memcached.Name, memcached.Namespace, image, desiredReplicas)
 
+	var certManagerMissing bool
+	certManagerMissing, reconcileErr = r.reconcileCertificate(ctx, memcached)
+	if reconcileErr != nil {
+		return ctrl.Result{}, reconcileErr
+	}
+
 	var missingSecrets []string
 	missingSecrets, reconcileErr = r.reconcileStatefulSet(ctx, memcached)
 	if reconcileErr != nil {
@@ -125,7 +136,7 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	var statusResult ctrl.Result
-	statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets)
+	statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets, certManagerMissing)
 	if reconcileErr != nil {
 		return ctrl.Result{}, reconcileErr
 	}
@@ -319,11 +330,29 @@ func (r *MemcachedReconciler) reconcileNetworkPolicy(ctx context.Context, mc *me
 // Secrets live. Secrets are watched as metadata only: the watch needs only the name and
 // namespace of a changed Secret, and a typed Secret read through the cached client
 // would start a second, full Secret informer.
+//
+// SetupWithManager looks up the cert-manager Certificate API once and sets
+// CertManagerAvailable. Only when the API is found does the controller watch
+// Certificates, as metadata only; an operator started before cert-manager was installed
+// reconciles no Certificate until it restarts.
 func (r *MemcachedReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
-	return ctrl.NewControllerManagedBy(mgr).
+
+	available, err := certManagerAvailable(mgr.GetRESTMapper())
+	if err != nil {
+		return err
+	}
+	r.CertManagerAvailable = available
+	setupLog := mgr.GetLogger().WithName("memcached")
+	if available {
+		setupLog.Info("cert-manager Certificate API found; reconciling spec.security.tls.issuerRef")
+	} else {
+		setupLog.Info("cert-manager Certificate API not found; spec.security.tls.issuerRef will not be reconciled until the operator restarts")
+	}
+
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&memcachedv1beta1.Memcached{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
@@ -331,7 +360,11 @@ func (r *MemcachedReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&policyv1.PodDisruptionBudget{}).
 		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&monitoringv1.ServiceMonitor{}).
-		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(mapSecretToMemcached(mgr.GetClient())), builder.OnlyMetadata).
-		Named("memcached").
-		Complete(r)
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(mapSecretToMemcached(mgr.GetClient())), builder.OnlyMetadata)
+	if available {
+		cert := &metav1.PartialObjectMetadata{}
+		cert.SetGroupVersionKind(certificateGVK)
+		b = b.Owns(cert, builder.OnlyMetadata)
+	}
+	return b.Named("memcached").Complete(r)
 }

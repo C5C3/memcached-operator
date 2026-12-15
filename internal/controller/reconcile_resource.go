@@ -110,7 +110,9 @@ func (r *MemcachedReconciler) updateLive(
 
 	// Read into a new object: obj holds the desired state of the failed create, and a
 	// live read does not overwrite every field of its target the way a cache read does.
+	// An unstructured object carries its kind only in its fields, so live takes obj's.
 	live := reflect.New(reflect.TypeOf(obj).Elem()).Interface().(client.Object)
+	live.GetObjectKind().SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
 	if err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
 		return controllerutil.OperationResultNone, fmt.Errorf("reading %s %s from the API server: %w", resourceKind, obj.GetName(), err)
 	}

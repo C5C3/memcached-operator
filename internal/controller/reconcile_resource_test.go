@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -761,6 +762,54 @@ func TestReconcileResource_AlreadyExists_UpdatesControlledObject(t *testing.T) {
 	}
 	if got := drainEvents(recorder); len(got) != 1 || got[0] != "Normal Updated Updated Service test" {
 		t.Errorf("expected one Updated event, got %v", got)
+	}
+}
+
+func TestReconcileResource_AlreadyExists_KeepsTheKindOfAnUnstructuredObject(t *testing.T) {
+	mc := alreadyExistsMemcached()
+	stored := &unstructured.Unstructured{}
+	stored.SetGroupVersionKind(certificateGVK)
+	stored.SetName(mc.Name)
+	stored.SetNamespace(mc.Namespace)
+	if err := controllerutil.SetControllerReference(mc, stored, testScheme()); err != nil {
+		t.Fatalf("failed to set controller reference: %v", err)
+	}
+	base := newFakeClient(mc, stored)
+	// The manager's client reads an unstructured object live; this one misses, as a read
+	// that loses a race with a create does.
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*unstructured.Unstructured); ok {
+				return apierrors.NewNotFound(testCertificatesResource, key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r := newTestReconciler(c)
+	r.APIReader = base
+
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(certificateGVK)
+	obj.SetName(mc.Name)
+	obj.SetNamespace(mc.Namespace)
+	result, err := r.reconcileResource(context.Background(), mc, obj, func() error {
+		obj.SetLabels(labelsForMemcached(mc.Name))
+		return nil
+	}, certificateKind)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != controllerutil.OperationResultUpdated {
+		t.Errorf("expected OperationResultUpdated, got %v", result)
+	}
+
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(certificateGVK)
+	if err := base.Get(context.Background(), client.ObjectKeyFromObject(obj), got); err != nil {
+		t.Fatalf("failed to get the stored object: %v", err)
+	}
+	if v := got.GetLabels()[testLabelKeyAppManagedBy]; v != testLabelValueAppManagedBy {
+		t.Errorf("expected the managed-by label %q, got %q", testLabelValueAppManagedBy, v)
 	}
 }
 
