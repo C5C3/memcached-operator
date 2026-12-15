@@ -82,6 +82,11 @@ func TestSampleYAMLFiles(t *testing.T) {
 				t.Error("metadata.name is empty, expected a non-empty name")
 			}
 
+			monitoring, security := memcached.Spec.Monitoring, memcached.Spec.Security
+			if monitoring != nil && monitoring.Enabled && security != nil && security.SASL != nil && security.SASL.Enabled {
+				t.Error("sample enables monitoring and SASL together: memcached-exporter cannot authenticate to memcached")
+			}
+
 			// Log successful validation details
 			if memcached.Spec.Replicas != nil {
 				t.Logf("Successfully validated %q: name=%q, replicas=%d",

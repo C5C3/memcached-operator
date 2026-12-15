@@ -68,10 +68,6 @@ spec:
           - ALL
       seccompProfile:
         type: RuntimeDefault
-    sasl:
-      enabled: true
-      credentialsSecretRef:
-        name: memcached-prod-sasl
     tls:
       enabled: true
       certificateSecretRef:
