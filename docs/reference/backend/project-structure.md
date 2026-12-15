@@ -131,7 +131,7 @@ Kustomize-based deployment configuration following Kubebuilder v4 conventions:
 
 Multi-stage build:
 
-- **Builder stage**: `golang:1.27.4` with `CGO_ENABLED=0`, `TARGETOS`/`TARGETARCH` build args for cross-platform support
+- **Builder stage**: `golang:1.27.5` with `CGO_ENABLED=0`, `TARGETOS`/`TARGETARCH` build args for cross-platform support
 - **Runtime stage**: `gcr.io/distroless/static:nonroot` running as UID 65532
 
 ## Makefile Targets
@@ -188,7 +188,7 @@ needs it installs the pinned version.
 | Field               | Value                                |
 |---------------------|--------------------------------------|
 | Module path         | `github.com/c5c3/memcached-operator` |
-| Go version          | 1.27.4                               |
+| Go version          | 1.27.5                               |
 | controller-runtime  | v0.23.1                              |
 | k8s.io/apimachinery | v0.35.1                              |
 | k8s.io/client-go    | v0.35.0                              |
