@@ -54,7 +54,8 @@ func imageVersion(image string) string {
 // based on the provided configuration and optional SASL and TLS specs.
 // If config is nil, defaults are used. When SASL is enabled, the -Y flag is
 // appended pointing to the mounted password file. When TLS is enabled, the -Z flag
-// and ssl_chain_cert/ssl_key options are appended.
+// and ssl_chain_cert/ssl_key options are appended, and with EnableClientCert also
+// ssl_ca_cert and ssl_verify_mode=2, which makes memcached require a client certificate.
 func buildMemcachedArgs(config *memcachedv1beta1.MemcachedConfig, sasl *memcachedv1beta1.SASLSpec, tls *memcachedv1beta1.TLSSpec) []string {
 	// Apply defaults when config is nil.
 	if config == nil {
@@ -101,7 +102,7 @@ func buildMemcachedArgs(config *memcachedv1beta1.MemcachedConfig, sasl *memcache
 		args = append(args, "-Y", saslMountPath+"/password-file")
 	}
 
-	// TLS encryption: -Z, -o ssl_chain_cert, -o ssl_key, optionally -o ssl_ca_cert.
+	// TLS encryption: -Z, -o ssl_chain_cert, -o ssl_key, optionally -o ssl_ca_cert and -o ssl_verify_mode.
 	if tls != nil && tls.Enabled {
 		args = append(args,
 			"-Z",
@@ -109,7 +110,13 @@ func buildMemcachedArgs(config *memcachedv1beta1.MemcachedConfig, sasl *memcache
 			"-o", "ssl_key="+tlsMountPath+"/tls.key",
 		)
 		if tls.EnableClientCert {
-			args = append(args, "-o", "ssl_ca_cert="+tlsMountPath+"/ca.crt")
+			// ssl_ca_cert alone verifies nothing: memcached's ssl_verify_mode
+			// defaults to 0 (none). 2 (require) refuses a client that presents
+			// no certificate or one that ssl_ca_cert does not verify.
+			args = append(args,
+				"-o", "ssl_ca_cert="+tlsMountPath+"/ca.crt",
+				"-o", "ssl_verify_mode=2",
+			)
 		}
 	}
 
