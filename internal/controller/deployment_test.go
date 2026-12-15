@@ -2383,7 +2383,33 @@ func TestBuildMemcachedArgs_TLSWithClientCert(t *testing.T) {
 		"-o", testSSLChainCertOption,
 		"-o", testSSLKeyOption,
 		"-o", "ssl_ca_cert=/etc/memcached/tls/ca.crt",
+		"-o", testSSLVerifyModeOption,
 	}
+	if len(got) != len(expected) {
+		t.Fatalf("buildMemcachedArgs() returned %d args, want %d\ngot:  %v\nwant: %v",
+			len(got), len(expected), got, expected)
+	}
+	for i := range expected {
+		if got[i] != expected[i] {
+			t.Errorf("buildMemcachedArgs()[%d] = %q, want %q\ngot:  %v\nwant: %v",
+				i, got[i], expected[i], got, expected)
+		}
+	}
+}
+
+func TestBuildMemcachedArgs_ClientCertWithoutTLS(t *testing.T) {
+	tls := &memcachedv1beta1.TLSSpec{
+		Enabled:          false,
+		EnableClientCert: true,
+		CertificateSecretRef: corev1.LocalObjectReference{
+			Name: testTLSSecret,
+		},
+	}
+
+	got := buildMemcachedArgs(nil, nil, tls)
+
+	// enableClientCert without TLS adds nothing: no -Z, ssl_ca_cert, or ssl_verify_mode.
+	expected := []string{"-m", "64", "-c", testDefaultMaxConnectionsArg, "-t", "4", "-I", "1m"}
 	if len(got) != len(expected) {
 		t.Fatalf("buildMemcachedArgs() returned %d args, want %d\ngot:  %v\nwant: %v",
 			len(got), len(expected), got, expected)
@@ -2932,6 +2958,7 @@ func TestConstructStatefulSet_KitchenSink_Args(t *testing.T) {
 		"-o", testSSLChainCertOption,
 		"-o", testSSLKeyOption,
 		"-o", "ssl_ca_cert=/etc/memcached/tls/ca.crt",
+		"-o", testSSLVerifyModeOption,
 		"--max-reqs-per-event", "20",
 	}
 	if len(mc.Args) != len(expectedArgs) {

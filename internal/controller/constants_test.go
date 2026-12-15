@@ -43,6 +43,7 @@ const (
 	testSASLPasswordFilePath            = "/etc/memcached/sasl/password-file"
 	testSSLChainCertOption              = "ssl_chain_cert=/etc/memcached/tls/tls.crt"
 	testSSLKeyOption                    = "ssl_key=/etc/memcached/tls/tls.key"
+	testSSLVerifyModeOption             = "ssl_verify_mode=2"
 	testScrapeInterval15s               = "15s"
 	testScrapeInterval60s               = "60s"
 	testScrapeTimeout15s                = "15s"

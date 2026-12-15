@@ -40,9 +40,10 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 			Expect(container.Args).To(ContainElement("-Z"))
 			Expect(container.Args).To(ContainElement("ssl_chain_cert=/etc/memcached/tls/tls.crt"))
 			Expect(container.Args).To(ContainElement("ssl_key=/etc/memcached/tls/tls.key"))
-			// No ssl_ca_cert without enableClientCert.
+			// No ssl_ca_cert and no ssl_verify_mode without enableClientCert.
 			for _, arg := range container.Args {
 				Expect(arg).NotTo(ContainSubstring("ssl_ca_cert"))
+				Expect(arg).NotTo(ContainSubstring("ssl_verify_mode"))
 			}
 
 			// TLS adds no port: one port, 11211.
@@ -79,7 +80,7 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 			Expect(tlsVol.Secret.Items[1].Key).To(Equal("tls.key"))
 		})
 
-		It("should include ssl_ca_cert arg and ca.crt item when enableClientCert is true", func() {
+		It("should include ssl_ca_cert and ssl_verify_mode args and ca.crt item when enableClientCert is true", func() {
 			mc := validMemcached(uniqueName("tls-dep-mtls"))
 			mc.Spec.Security = &memcachedv1beta1.SecuritySpec{
 				TLS: &memcachedv1beta1.TLSSpec{
@@ -96,8 +97,9 @@ var _ = Describe("TLS StatefulSet Reconciliation", func() {
 			sts := fetchStatefulSet(mc)
 			container := sts.Spec.Template.Spec.Containers[0]
 
-			// ssl_ca_cert arg present.
+			// ssl_ca_cert and ssl_verify_mode args present.
 			Expect(container.Args).To(ContainElement("ssl_ca_cert=/etc/memcached/tls/ca.crt"))
+			Expect(container.Args).To(ContainElement("ssl_verify_mode=2"))
 
 			// Volume should include ca.crt item.
 			var tlsVol *corev1.Volume

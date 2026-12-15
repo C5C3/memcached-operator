@@ -40,6 +40,8 @@ spec:
             - "ssl_key=/etc/memcached/tls/tls.key"
             - "-o"
             - "ssl_ca_cert=/etc/memcached/tls/ca.crt"
+            - "-o"
+            - "ssl_verify_mode=2"
           ports:
             - name: memcached
               containerPort: 11211
