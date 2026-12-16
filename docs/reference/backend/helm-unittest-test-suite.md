@@ -392,6 +392,7 @@ labels.
 | `crds.managedByHelm=true`            | 1 CustomResourceDefinition                                                     |
 | CRD spec                             | group=`memcached.c5c3.io`, kind=Memcached, plural=memcacheds, scope=Namespaced |
 | CRD name                             | `memcacheds.memcached.c5c3.io`                                                 |
+| `helm.sh/resource-policy` annotation | `keep`, next to `controller-gen.kubebuilder.io/version`                        |
 | `status.serverList`                  | Present in the status schema of both versions (`spec.versions[0]` and `[1]`)   |
 
 ### 14. Helper Functions (`helpers_test.yaml`)

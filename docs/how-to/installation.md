@@ -398,10 +398,20 @@ kubectl get statefulset,service,pdb -l app.kubernetes.io/managed-by=memcached-op
 
 ### Remove all operator resources
 
-If you installed via Helm:
+If you installed via Helm, uninstall the release. If it runs chart 0.8.0 or older
+with `crds.managedByHelm=true`, upgrade it first. Otherwise the command deletes
+the CRD and every Memcached (see
+[Upgrading to the kept Helm-managed CRD](upgrade.md#upgrading-to-the-kept-helm-managed-crd)).
 
 ```bash
 helm uninstall memcached-operator --namespace memcached-operator-system
+```
+
+Helm keeps the CRD and all Memcached resources. To remove them as well, delete
+the CRD:
+
+```bash
+kubectl delete crd memcacheds.memcached.c5c3.io
 ```
 
 If you installed via the release manifest:
