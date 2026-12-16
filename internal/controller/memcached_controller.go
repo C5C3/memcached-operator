@@ -41,6 +41,10 @@ type MemcachedReconciler struct {
 	// SetupWithManager sets it at startup. Without it, a CR with
 	// spec.security.tls.issuerRef gets no Certificate and reports Degraded.
 	CertManagerAvailable bool
+	// ServiceMonitorAvailable reports whether the Prometheus Operator ServiceMonitor API
+	// was found. SetupWithManager sets it at startup. Without it, a CR with
+	// spec.monitoring.serviceMonitor gets no ServiceMonitor and reports Degraded.
+	ServiceMonitorAvailable bool
 }
 
 // liveReader returns the reader for reads that must not go through the cache.
@@ -127,7 +131,9 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, reconcileErr
 	}
 
-	if reconcileErr = r.reconcileServiceMonitor(ctx, memcached); reconcileErr != nil {
+	var serviceMonitorMissing bool
+	serviceMonitorMissing, reconcileErr = r.reconcileServiceMonitor(ctx, memcached)
+	if reconcileErr != nil {
 		return ctrl.Result{}, reconcileErr
 	}
 
@@ -136,7 +142,7 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	var statusResult ctrl.Result
-	statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets, certManagerMissing)
+	statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets, certManagerMissing, serviceMonitorMissing)
 	if reconcileErr != nil {
 		return ctrl.Result{}, reconcileErr
 	}
@@ -281,9 +287,21 @@ func (r *MemcachedReconciler) reconcilePDB(ctx context.Context, mc *memcachedv1b
 
 // reconcileServiceMonitor ensures the ServiceMonitor for the Memcached CR matches the desired state.
 // When monitoring is disabled, it deletes any existing ServiceMonitor owned by the CR.
-func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *memcachedv1beta1.Memcached) error {
+// When the operator found no ServiceMonitor API at startup, it sends no request for the kind.
+// If mc requests a ServiceMonitor then, it records a Warning event and returns
+// serviceMonitorMissing true without an error, so the steps after it still run.
+func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *memcachedv1beta1.Memcached) (serviceMonitorMissing bool, err error) {
+	if !r.ServiceMonitorAvailable {
+		if !mc.IsServiceMonitorEnabled() {
+			return false, nil
+		}
+		if r.Recorder != nil {
+			r.Recorder.Eventf(mc, nil, corev1.EventTypeWarning, ConditionReasonServiceMonitorNotAvailable, "Reconcile", msgServiceMonitorNotAvailable)
+		}
+		return true, nil
+	}
 	if !mc.IsServiceMonitorEnabled() {
-		return r.deleteOwnedResource(ctx, &monitoringv1.ServiceMonitor{
+		return false, r.deleteOwnedResource(ctx, &monitoringv1.ServiceMonitor{
 			ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
 		}, "ServiceMonitor")
 	}
@@ -295,11 +313,11 @@ func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *m
 		},
 	}
 
-	_, err := r.reconcileResource(ctx, mc, sm, func() error {
+	_, err = r.reconcileResource(ctx, mc, sm, func() error {
 		constructServiceMonitor(mc, sm)
 		return nil
 	}, "ServiceMonitor")
-	return err
+	return false, err
 }
 
 // reconcileNetworkPolicy ensures the NetworkPolicy for the Memcached CR matches the desired state.
@@ -334,22 +352,31 @@ func (r *MemcachedReconciler) reconcileNetworkPolicy(ctx context.Context, mc *me
 // SetupWithManager looks up the cert-manager Certificate API once and sets
 // CertManagerAvailable. Only when the API is found does the controller watch
 // Certificates, as metadata only; an operator started before cert-manager was installed
-// reconciles no Certificate until it restarts.
+// reconciles no Certificate until it restarts. It looks up the ServiceMonitor API the same
+// way and sets ServiceMonitorAvailable: without the Prometheus Operator CRDs the controller
+// watches and reconciles no ServiceMonitor until the operator restarts.
 func (r *MemcachedReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}
 
-	available, err := certManagerAvailable(mgr.GetRESTMapper())
-	if err != nil {
+	var err error
+	if r.CertManagerAvailable, err = certManagerAvailable(mgr.GetRESTMapper()); err != nil {
 		return err
 	}
-	r.CertManagerAvailable = available
+	if r.ServiceMonitorAvailable, err = serviceMonitorAvailable(mgr.GetRESTMapper()); err != nil {
+		return err
+	}
 	setupLog := mgr.GetLogger().WithName("memcached")
-	if available {
+	if r.CertManagerAvailable {
 		setupLog.Info("cert-manager Certificate API found; reconciling spec.security.tls.issuerRef")
 	} else {
 		setupLog.Info("cert-manager Certificate API not found; spec.security.tls.issuerRef will not be reconciled until the operator restarts")
+	}
+	if r.ServiceMonitorAvailable {
+		setupLog.Info("ServiceMonitor API found; reconciling spec.monitoring.serviceMonitor")
+	} else {
+		setupLog.Info("ServiceMonitor API not found; spec.monitoring.serviceMonitor will not be reconciled until the operator restarts")
 	}
 
 	b := ctrl.NewControllerManagedBy(mgr).
@@ -359,12 +386,14 @@ func (r *MemcachedReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
 		Owns(&networkingv1.NetworkPolicy{}).
-		Owns(&monitoringv1.ServiceMonitor{}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(mapSecretToMemcached(mgr.GetClient())), builder.OnlyMetadata)
-	if available {
+	if r.CertManagerAvailable {
 		cert := &metav1.PartialObjectMetadata{}
 		cert.SetGroupVersionKind(certificateGVK)
 		b = b.Owns(cert, builder.OnlyMetadata)
+	}
+	if r.ServiceMonitorAvailable {
+		b = b.Owns(&monitoringv1.ServiceMonitor{})
 	}
 	return b.Named("memcached").Complete(r)
 }

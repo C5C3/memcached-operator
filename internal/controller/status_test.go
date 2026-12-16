@@ -153,7 +153,7 @@ func TestComputeConditions(t *testing.T) {
 				},
 			}
 
-			conditions := computeConditions(mc, tt.sts, nil, false, false)
+			conditions := computeConditions(mc, tt.sts, nil, false, false, false)
 
 			assertCondition(t, conditions, ConditionTypeAvailable, tt.wantAvailable, tt.availReason)
 			assertCondition(t, conditions, ConditionTypeProgressing, tt.wantProgress, tt.progressReason)
@@ -170,7 +170,7 @@ func TestComputeConditions_ReturnsFourConditions(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(1, 1, 1), nil, false, false)
+	conditions := computeConditions(mc, stsWithStatus(1, 1, 1), nil, false, false, false)
 
 	if len(conditions) != 4 {
 		t.Fatalf("expected 4 conditions, got %d", len(conditions))
@@ -194,7 +194,7 @@ func TestComputeConditions_MessagesAreNonEmpty(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(1, 2, 3), nil, false, false)
+	conditions := computeConditions(mc, stsWithStatus(1, 2, 3), nil, false, false, false)
 
 	for _, c := range conditions {
 		if c.Message == "" {
@@ -213,7 +213,7 @@ func TestComputeConditions_ObservedGeneration(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(2, 3, 3), nil, false, false)
+	conditions := computeConditions(mc, stsWithStatus(2, 3, 3), nil, false, false, false)
 
 	for _, c := range conditions {
 		if c.ObservedGeneration != 5 {
@@ -232,7 +232,7 @@ func TestComputeConditions_ObservedGeneration_NilStatefulSet(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, nil, nil, false, false)
+	conditions := computeConditions(mc, nil, nil, false, false, false)
 
 	for _, c := range conditions {
 		if c.ObservedGeneration != 3 {
@@ -259,7 +259,7 @@ func TestComputeConditions_SecretNotFound_SingleMissing(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testSASLSecretName}, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testSASLSecretName}, false, false, false)
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonSecretNotFound)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -273,7 +273,7 @@ func TestComputeConditions_SecretNotFound_MultipleMissing(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testSASLSecretName, testTLSSecretName}, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testSASLSecretName, testTLSSecretName}, false, false, false)
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonSecretNotFound)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -289,7 +289,7 @@ func TestComputeConditions_SecretNotFound_PrecedenceOverReplica(t *testing.T) {
 	}
 
 	// All replicas ready, but missing secrets should still trigger Degraded=True with SecretNotFound.
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testReferencedSecretName}, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testReferencedSecretName}, false, false, false)
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonSecretNotFound)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -302,7 +302,7 @@ func TestComputeConditions_CertManagerNotAvailable_PrecedenceOverSecretNotFound(
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(1, 3, 3), []string{testTLSSecretName}, false, true)
+	conditions := computeConditions(mc, stsWithStatus(1, 3, 3), []string{testTLSSecretName}, false, true, false)
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonCertManagerNotAvailable)
 	degraded := meta.FindStatusCondition(conditions, ConditionTypeDegraded)
@@ -316,6 +316,81 @@ func TestComputeConditions_CertManagerNotAvailable_PrecedenceOverSecretNotFound(
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionFalse, ConditionReasonNotReady)
 }
 
+func TestComputeConditions_ServiceMonitorNotAvailable(t *testing.T) {
+	mc := &memcachedv1beta1.Memcached{
+		Spec: memcachedv1beta1.MemcachedSpec{
+			Replicas: int32Ptr(3),
+		},
+	}
+
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false, true)
+
+	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonServiceMonitorNotAvailable)
+	degraded := meta.FindStatusCondition(conditions, ConditionTypeDegraded)
+	want := "spec.monitoring.serviceMonitor is set, but the monitoring.coreos.com/v1 ServiceMonitor API was not found " +
+		"when the operator started; install the Prometheus Operator CRDs and restart the operator"
+	if degraded.Message != want {
+		t.Errorf("Degraded message = %q, want %q", degraded.Message, want)
+	}
+	// The other conditions are those of an instance without a missing ServiceMonitor.
+	without := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false, false)
+	for _, condType := range []string{ConditionTypeAvailable, ConditionTypeProgressing, ConditionTypeReady} {
+		got, want := meta.FindStatusCondition(conditions, condType), meta.FindStatusCondition(without, condType)
+		if got.Status != want.Status || got.Reason != want.Reason || got.Message != want.Message {
+			t.Errorf("condition %q = %+v, want %+v", condType, got, want)
+		}
+	}
+}
+
+func TestComputeConditions_ServiceMonitorNotAvailable_Rank(t *testing.T) {
+	mc := &memcachedv1beta1.Memcached{
+		Spec: memcachedv1beta1.MemcachedSpec{
+			Replicas: int32Ptr(3),
+		},
+	}
+	tests := []struct {
+		name               string
+		sts                *appsv1.StatefulSet
+		missingSecrets     []string
+		certManagerMissing bool
+		wantReason         string
+	}{
+		{
+			name:               "cert-manager missing",
+			sts:                stsWithStatus(3, 3, 3),
+			certManagerMissing: true,
+			wantReason:         ConditionReasonCertManagerNotAvailable,
+		},
+		{
+			name:           "Secret missing",
+			sts:            stsWithStatus(3, 3, 3),
+			missingSecrets: []string{testTLSSecretName},
+			wantReason:     ConditionReasonSecretNotFound,
+		},
+		{name: "1 of 3 replicas ready", sts: stsWithStatus(1, 3, 3), wantReason: ConditionReasonDegraded},
+		{name: "StatefulSet not created yet", wantReason: ConditionReasonDegraded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conditions := computeConditions(mc, tt.sts, tt.missingSecrets, false, tt.certManagerMissing, true)
+
+			assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, tt.wantReason)
+		})
+	}
+}
+
+func TestComputeConditions_ServiceMonitorNotAvailable_ZeroReplicas(t *testing.T) {
+	mc := &memcachedv1beta1.Memcached{
+		Spec: memcachedv1beta1.MemcachedSpec{
+			Replicas: int32Ptr(0),
+		},
+	}
+
+	conditions := computeConditions(mc, stsWithStatus(0, 0, 0), nil, false, false, true)
+
+	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonServiceMonitorNotAvailable)
+}
+
 func TestComputeConditions_NoMissingSecrets_NilSlice(t *testing.T) {
 	mc := &memcachedv1beta1.Memcached{
 		Spec: memcachedv1beta1.MemcachedSpec{
@@ -323,7 +398,7 @@ func TestComputeConditions_NoMissingSecrets_NilSlice(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false, false)
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionFalse, ConditionReasonNotDegraded)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -336,7 +411,7 @@ func TestComputeConditions_NoMissingSecrets_EmptySlice(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{}, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{}, false, false, false)
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionFalse, ConditionReasonNotDegraded)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -350,7 +425,7 @@ func TestComputeConditions_HPAActive_UsesStatefulSetReplicas(t *testing.T) {
 	}
 
 	// StatefulSet has 5 total replicas (HPA-managed), all ready and updated.
-	conditions := computeConditions(mc, stsWithStatus(5, 5, 5), nil, true, false)
+	conditions := computeConditions(mc, stsWithStatus(5, 5, 5), nil, true, false, false)
 
 	// When HPA is active, desired=5 (from sts.Status.Replicas), not 2 (from spec).
 	assertCondition(t, conditions, ConditionTypeAvailable, metav1.ConditionTrue, ConditionReasonAvailable)
@@ -368,7 +443,7 @@ func TestComputeConditions_HPAActive_PartiallyReady(t *testing.T) {
 	}
 
 	// HPA scaled to 5, only 3 ready.
-	conditions := computeConditions(mc, stsWithStatus(3, 5, 5), nil, true, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 5, 5), nil, true, false, false)
 
 	assertCondition(t, conditions, ConditionTypeAvailable, metav1.ConditionTrue, ConditionReasonAvailable)
 	assertCondition(t, conditions, ConditionTypeProgressing, metav1.ConditionFalse, ConditionReasonProgressingComplete)
@@ -385,7 +460,7 @@ func TestComputeConditions_HPAActive_NilStatefulSet(t *testing.T) {
 	}
 
 	// HPA active but StatefulSet not yet created: falls back to spec replicas.
-	conditions := computeConditions(mc, nil, nil, true, false)
+	conditions := computeConditions(mc, nil, nil, true, false, false)
 
 	assertCondition(t, conditions, ConditionTypeAvailable, metav1.ConditionFalse, ConditionReasonUnavailable)
 	assertCondition(t, conditions, ConditionTypeProgressing, metav1.ConditionTrue, ConditionReasonProgressing)
@@ -401,7 +476,7 @@ func TestComputeConditions_HPAInactive_IgnoresStatefulSetTotal(t *testing.T) {
 	}
 
 	// HPA inactive, spec says 3, sts has 3 ready.
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false, false)
 
 	assertCondition(t, conditions, ConditionTypeAvailable, metav1.ConditionTrue, ConditionReasonAvailable)
 	assertCondition(t, conditions, ConditionTypeProgressing, metav1.ConditionFalse, ConditionReasonProgressingComplete)
@@ -509,7 +584,7 @@ func runReconcileStatus(t *testing.T, c client.Client, key client.ObjectKey) *me
 	if err := c.Get(context.Background(), key, mc); err != nil {
 		t.Fatalf("failed to get Memcached: %v", err)
 	}
-	result, err := newTestReconciler(c).reconcileStatus(context.Background(), mc, nil, false)
+	result, err := newTestReconciler(c).reconcileStatus(context.Background(), mc, nil, false, false)
 	if err != nil {
 		t.Fatalf("reconcileStatus: unexpected error: %v", err)
 	}
@@ -669,7 +744,7 @@ func TestReconcileStatus_StatefulSetGetError(t *testing.T) {
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), stored); err != nil {
 		t.Fatalf("failed to get Memcached: %v", err)
 	}
-	result, err := newTestReconciler(c).reconcileStatus(context.Background(), stored, nil, false)
+	result, err := newTestReconciler(c).reconcileStatus(context.Background(), stored, nil, false, false)
 	if err == nil {
 		t.Fatal("expected an error, got nil")
 	}
@@ -765,7 +840,7 @@ func TestReconcileStatus_ConflictRequeuesWithoutError(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(mc), stored); err != nil {
 		t.Fatalf("failed to get Memcached: %v", err)
 	}
-	result, err := newTestReconciler(c).reconcileStatus(ctx, stored, nil, false)
+	result, err := newTestReconciler(c).reconcileStatus(ctx, stored, nil, false, false)
 	if err != nil {
 		t.Fatalf("reconcileStatus: unexpected error: %v", err)
 	}
@@ -802,7 +877,7 @@ func TestReconcileStatus_StaleReadConflictKeepsNewerStatus(t *testing.T) {
 		t.Fatalf("failed to write the newer status: %v", err)
 	}
 
-	result, err := newTestReconciler(c).reconcileStatus(context.Background(), stale, nil, false)
+	result, err := newTestReconciler(c).reconcileStatus(context.Background(), stale, nil, false, false)
 	if err != nil {
 		t.Fatalf("reconcileStatus: unexpected error: %v", err)
 	}
@@ -833,7 +908,7 @@ func TestReconcileStatus_NonConflictUpdateErrorKeepsErrorPath(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(mc), stored); err != nil {
 		t.Fatalf("failed to get Memcached: %v", err)
 	}
-	result, err := newTestReconciler(c).reconcileStatus(ctx, stored, nil, false)
+	result, err := newTestReconciler(c).reconcileStatus(ctx, stored, nil, false, false)
 	if err == nil {
 		t.Fatal("expected an error, got nil")
 	}

@@ -2,16 +2,70 @@
 package controller
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	memcachedv1beta1 "github.com/c5c3/memcached-operator/api/v1beta1"
 )
 
 const testReleaseLabel = "prometheus"
+
+func TestServiceMonitorAvailable(t *testing.T) {
+	known := meta.NewDefaultRESTMapper(nil)
+	known.Add(serviceMonitorGVK, meta.RESTScopeNamespace)
+	unavailable := apierrors.NewServiceUnavailable("discovery is down")
+
+	tests := []struct {
+		name    string
+		mapper  meta.RESTMapper
+		want    bool
+		wantErr error
+	}{
+		{name: "mapper knows the kind", mapper: known, want: true},
+		{name: "no match", mapper: meta.NewDefaultRESTMapper(nil)},
+		{
+			name: "group version not found during discovery",
+			mapper: errRESTMapper{err: &apiutil.ErrResourceDiscoveryFailed{
+				serviceMonitorGVK.GroupVersion(): apierrors.NewNotFound(schema.GroupResource{Group: serviceMonitorGVK.Group}, serviceMonitorGVK.Version),
+			}},
+		},
+		{
+			name:    "discovery fails with another error",
+			mapper:  errRESTMapper{err: &apiutil.ErrResourceDiscoveryFailed{serviceMonitorGVK.GroupVersion(): unavailable}},
+			wantErr: unavailable,
+		},
+		{name: "other error", mapper: errRESTMapper{err: unavailable}, wantErr: unavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := serviceMonitorAvailable(tt.mapper)
+			if got != tt.want {
+				t.Errorf("serviceMonitorAvailable() = %v, want %v", got, tt.want)
+			}
+			if tt.wantErr == nil {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("expected an error wrapping %v, got %v", tt.wantErr, err)
+			}
+			if want := "checking for the ServiceMonitor API: "; !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("expected the message to start with %q, got %q", want, err.Error())
+			}
+		})
+	}
+}
 
 func TestConstructServiceMonitor(t *testing.T) {
 	tests := []struct {
