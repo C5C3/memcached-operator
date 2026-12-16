@@ -130,7 +130,7 @@ spec:
 - **Service** `memcached-monitored` -- headless Service with ports 11211 (memcached) and 9150 (metrics)
 - **ServiceMonitor** `memcached-monitored` -- targets the `metrics` port with 15s scrape interval
 
-**Prerequisites:** The Prometheus Operator CRDs must be installed in the cluster. See the [troubleshooting guide](troubleshooting.md#3-servicemonitor-not-created) if the ServiceMonitor is not created.
+**Prerequisites:** The Prometheus Operator CRDs must be installed when the operator starts (see [Installation](installation.md)). See the [troubleshooting guide](troubleshooting.md#3-servicemonitor-not-created) if the ServiceMonitor is not created.
 
 **Verify the exporter is running:**
 

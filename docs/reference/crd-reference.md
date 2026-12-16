@@ -121,7 +121,7 @@ With TLS enabled, the exporter connects to memcached over TLS, which needs memca
 
 ## ServiceMonitorSpec
 
-`ServiceMonitorSpec` defines the Prometheus ServiceMonitor configuration. The ServiceMonitor is only created when the `ServiceMonitor` CRD exists in the cluster (i.e., the Prometheus Operator is installed).
+`ServiceMonitorSpec` defines the Prometheus ServiceMonitor configuration. The operator creates the ServiceMonitor only when it found the `monitoring.coreos.com/v1` ServiceMonitor API at startup. Otherwise the instance reports `Degraded` with reason `ServiceMonitorNotAvailable`. After you install the Prometheus Operator CRDs, restart the operator (see [Installation](../how-to/installation.md)).
 
 | Field              | Type                | Default | Validation | Description                                                                     |
 |--------------------|---------------------|---------|------------|---------------------------------------------------------------------------------|
@@ -247,12 +247,12 @@ The Certificate covers the instance's Service names and, through two wildcards, 
 
 ### Status Conditions
 
-| Condition Type | Status Values    | Description                                                                                                                                                                                                                 |
-|----------------|------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `Available`    | `True` / `False` | `True` when the StatefulSet has at least one ready pod                                                                                                                                                                      |
-| `Progressing`  | `True` / `False` | `True` when a rollout or scale operation is in progress                                                                                                                                                                     |
-| `Degraded`     | `True` / `False` | `True` when fewer replicas than desired are ready, a referenced Secret is missing (reason `SecretNotFound`), or `tls.issuerRef` is set and the operator found no cert-manager at startup (reason `CertManagerNotAvailable`) |
-| `Ready`        | `True` / `False` | `True` when all desired replicas are ready and `desiredReplicas > 0`. See [Ready Condition](#ready-condition) below                                                                                                         |
+| Condition Type | Status Values    | Description                                                                                                                                                                                                                                                                                                                                                   |
+|----------------|------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Available`    | `True` / `False` | `True` when the StatefulSet has at least one ready pod                                                                                                                                                                                                                                                                                                        |
+| `Progressing`  | `True` / `False` | `True` when a rollout or scale operation is in progress                                                                                                                                                                                                                                                                                                       |
+| `Degraded`     | `True` / `False` | `True` when fewer replicas than desired are ready, a referenced Secret is missing (reason `SecretNotFound`), `tls.issuerRef` is set and the operator found no cert-manager at startup (reason `CertManagerNotAvailable`), or `monitoring.serviceMonitor` is set and the operator found no ServiceMonitor API at startup (reason `ServiceMonitorNotAvailable`) |
+| `Ready`        | `True` / `False` | `True` when all desired replicas are ready and `desiredReplicas > 0`. See [Ready Condition](#ready-condition) below                                                                                                                                                                                                                                           |
 
 #### Ready Condition
 

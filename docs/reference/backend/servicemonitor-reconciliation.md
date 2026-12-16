@@ -16,7 +16,11 @@ controller owner reference on the ServiceMonitor enables automatic garbage
 collection when the Memcached CR is deleted.
 
 The ServiceMonitor is opt-in — it requires both `monitoring.enabled: true` and
-the `serviceMonitor` sub-section to be present.
+the `serviceMonitor` sub-section to be present. It also requires that the
+operator found the `monitoring.coreos.com/v1` ServiceMonitor API at startup (see
+[ServiceMonitor Watch](reconciler-scaffold-watches.md#servicemonitor-watch)).
+Without that API, the CR reports `Degraded` with reason
+`ServiceMonitorNotAvailable`.
 
 ---
 
@@ -120,9 +124,20 @@ sm.Spec.Endpoints = []monitoringv1.Endpoint{
 the ServiceMonitor matches the desired state:
 
 ```go
-func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *memcachedv1alpha1.Memcached) error {
-    if !serviceMonitorEnabled(mc) {
-        return nil
+func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *memcachedv1beta1.Memcached) (serviceMonitorMissing bool, err error) {
+    if !r.ServiceMonitorAvailable {
+        if !mc.IsServiceMonitorEnabled() {
+            return false, nil
+        }
+        if r.Recorder != nil {
+            r.Recorder.Eventf(mc, nil, corev1.EventTypeWarning, ConditionReasonServiceMonitorNotAvailable, "Reconcile", msgServiceMonitorNotAvailable)
+        }
+        return true, nil
+    }
+    if !mc.IsServiceMonitorEnabled() {
+        return false, r.deleteOwnedResource(ctx, &monitoringv1.ServiceMonitor{
+            ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
+        }, "ServiceMonitor")
     }
 
     sm := &monitoringv1.ServiceMonitor{
@@ -132,28 +147,37 @@ func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *m
         },
     }
 
-    _, err := r.reconcileResource(ctx, mc, sm, func() error {
+    _, err = r.reconcileResource(ctx, mc, sm, func() error {
         constructServiceMonitor(mc, sm)
         return nil
     }, "ServiceMonitor")
-    return err
+    return false, err
 }
 ```
 
 ### Skip Logic
 
-The `serviceMonitorEnabled` guard returns `false` (skipping ServiceMonitor
-reconciliation) when:
+`mc.IsServiceMonitorEnabled()` reports whether the CR requests a ServiceMonitor.
+It returns `false` when:
 
 - `spec.monitoring` is nil
 - `spec.monitoring.enabled` is `false`
 - `spec.monitoring.serviceMonitor` is nil
 
-All three conditions must be satisfied for reconciliation to proceed:
-`monitoring != nil && monitoring.enabled == true && monitoring.serviceMonitor != nil`.
+`ServiceMonitorAvailable` reports whether the operator found the ServiceMonitor
+API at startup. The two decide what the step does:
 
-When ServiceMonitor is not enabled, `reconcileServiceMonitor` returns nil
-immediately without error.
+| `ServiceMonitorAvailable` | ServiceMonitor requested | Requests for the kind                                                                     | Event                                  | Returns                                    |
+|---------------------------|--------------------------|-------------------------------------------------------------------------------------------|----------------------------------------|--------------------------------------------|
+| `true`                    | Yes                      | Create or update                                                                          | `Created` or `Updated` on a change     | `false`, and the error of a failed request |
+| `true`                    | No                       | Delete of the ServiceMonitor with the name of the CR; one that does not exist is no error | None                                   | `false`, and the error of a failed request |
+| `false`                   | Yes                      | None                                                                                      | `Warning` `ServiceMonitorNotAvailable` | `true, nil`                                |
+| `false`                   | No                       | None                                                                                      | None                                   | `false, nil`                               |
+
+`Reconcile` passes `serviceMonitorMissing` to `reconcileStatus`, which sets the
+`Degraded` condition (see
+[Degraded](status-conditions-observedgeneration.md#degraded)). A missing API is
+not an error, so the steps after this one still run and the CR is not requeued.
 
 ### Owner Reference
 
@@ -174,7 +198,7 @@ This enables:
   owned ServiceMonitor via Kubernetes' owner reference cascade.
 - **Watch filtering**: The `Owns(&monitoringv1.ServiceMonitor{})` watch on the
   controller maps ServiceMonitor events back to the owning Memcached CR for
-  reconciliation.
+  reconciliation. The watch exists only when `ServiceMonitorAvailable` is `true`.
 
 ### Reconciliation Order
 
@@ -318,19 +342,20 @@ immediately.
 
 ## Runtime Behavior
 
-| Action                                        | Result                                                                                         |
-|-----------------------------------------------|------------------------------------------------------------------------------------------------|
-| Enable monitoring with `serviceMonitor: {}`   | ServiceMonitor created with defaults (`interval: 30s`, `scrapeTimeout: 10s`) on next reconcile |
-| Set `interval: "15s"`                         | ServiceMonitor endpoint updated on next reconcile                                              |
-| Set `scrapeTimeout: "5s"`                     | ServiceMonitor endpoint updated on next reconcile                                              |
-| Add `additionalLabels`                        | Labels merged into ServiceMonitor metadata on next reconcile                                   |
-| Override standard label in `additionalLabels` | Standard label preserved (takes precedence)                                                    |
-| Disable monitoring (`enabled: false`)         | ServiceMonitor reconciliation skipped; existing ServiceMonitor persists until CR is deleted    |
-| Remove `monitoring` section                   | ServiceMonitor reconciliation skipped; existing ServiceMonitor persists until CR is deleted    |
-| Remove `serviceMonitor` sub-section           | ServiceMonitor reconciliation skipped; existing ServiceMonitor persists until CR is deleted    |
-| Delete Memcached CR                           | ServiceMonitor deleted via garbage collection (owner reference)                                |
-| Reconcile twice with same spec                | No ServiceMonitor update (idempotent)                                                          |
-| External drift (manual ServiceMonitor edit)   | Corrected on next reconciliation cycle                                                         |
+| Action                                                                             | Result                                                                                                                                                |
+|------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Enable monitoring with `serviceMonitor: {}`                                        | ServiceMonitor created with defaults (`interval: 30s`, `scrapeTimeout: 10s`) on next reconcile                                                        |
+| Enable monitoring with `serviceMonitor: {}` on an operator started without the CRD | No ServiceMonitor; `Warning` event and `Degraded=True` with reason `ServiceMonitorNotAvailable` until the CRD is installed and the operator restarted |
+| Set `interval: "15s"`                                                              | ServiceMonitor endpoint updated on next reconcile                                                                                                     |
+| Set `scrapeTimeout: "5s"`                                                          | ServiceMonitor endpoint updated on next reconcile                                                                                                     |
+| Add `additionalLabels`                                                             | Labels merged into ServiceMonitor metadata on next reconcile                                                                                          |
+| Override standard label in `additionalLabels`                                      | Standard label preserved (takes precedence)                                                                                                           |
+| Disable monitoring (`enabled: false`)                                              | ServiceMonitor reconciliation skipped; existing ServiceMonitor persists until CR is deleted                                                           |
+| Remove `monitoring` section                                                        | ServiceMonitor reconciliation skipped; existing ServiceMonitor persists until CR is deleted                                                           |
+| Remove `serviceMonitor` sub-section                                                | ServiceMonitor reconciliation skipped; existing ServiceMonitor persists until CR is deleted                                                           |
+| Delete Memcached CR                                                                | ServiceMonitor deleted via garbage collection (owner reference)                                                                                       |
+| Reconcile twice with same spec                                                     | No ServiceMonitor update (idempotent)                                                                                                                 |
+| External drift (manual ServiceMonitor edit)                                        | Corrected on next reconciliation cycle                                                                                                                |
 
 ---
 

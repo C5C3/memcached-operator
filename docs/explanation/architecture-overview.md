@@ -110,13 +110,14 @@ The controller sets up watches for the following resources. All child resource w
 | `StatefulSet`    | `apps`                  | Detect drift, observe rollout status                                                                                                  |
 | `Service`        | core (`""`)             | Detect drift                                                                                                                          |
 | `PDB`            | `policy`                | Detect drift                                                                                                                          |
-| `ServiceMonitor` | `monitoring.coreos.com` | Detect drift (if monitoring enabled)                                                                                                  |
+| `ServiceMonitor` | `monitoring.coreos.com` | Detect drift (if `monitoring.serviceMonitor` is set); watched only when the operator found the ServiceMonitor CRD at startup          |
 | `NetworkPolicy`  | `networking.k8s.io`     | Detect drift (if network policy enabled)                                                                                              |
 | `Certificate`    | `cert-manager.io`       | Detect drift (if `security.tls.issuerRef` is set); watched as metadata only, and only when the operator found cert-manager at startup |
 
 The manager caches these kinds only for objects labeled `app.kubernetes.io/managed-by: memcached-operator`, except `Memcached` resources, and watches Secrets as metadata only, reading their payload from the API server; see [Manager Cache](../reference/backend/manager-cache.md).
 
-cert-manager is optional. The operator looks for the `cert-manager.io/v1` Certificate API once at startup and adds the Certificate watch only when it finds it, because a watch on a kind the cluster does not serve would keep the manager from starting. An operator started before cert-manager was installed reconciles no Certificate until it restarts.
+cert-manager and the Prometheus Operator are optional. The operator looks for the `cert-manager.io/v1` Certificate API and the `monitoring.coreos.com/v1` ServiceMonitor API once at startup and adds each watch only when it finds the API, because a watch on a kind the cluster does not serve would keep the manager from starting.
+If you install one of the two after the operator, the operator reconciles no object of that kind until it restarts.
 
 When any watched resource changes, the controller enqueues the owning `Memcached` CR for reconciliation. This ensures that if someone manually edits a managed StatefulSet or Service, the operator will detect the drift and restore the desired state.
 
@@ -158,8 +159,8 @@ Reconcile(ctx, req)
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
 |
-+-- 7. Reconcile ServiceMonitor (if monitoring enabled)
-|   +-- Check if ServiceMonitor CRD exists
++-- 7. Reconcile ServiceMonitor (if monitoring.serviceMonitor is set)
+|   +-- Skip if the ServiceMonitor API was not found at startup (Degraded)
 |   +-- Build desired ServiceMonitor spec
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
@@ -246,7 +247,7 @@ Created when `spec.highAvailability.podDisruptionBudget.enabled` is `true`. Supp
 
 ### ServiceMonitor
 
-Created when `spec.monitoring.enabled` is `true` and the ServiceMonitor CRD exists in the cluster. The controller checks for CRD availability at reconciliation time and gracefully skips ServiceMonitor creation if the Prometheus Operator CRDs are not installed.
+Created when `spec.monitoring.enabled` is `true`, `spec.monitoring.serviceMonitor` is set, and the operator found the ServiceMonitor API of the Prometheus Operator at startup. Without that API the operator creates no ServiceMonitor, reconciles the other resources as usual, and the CR reports `Degraded` with reason `ServiceMonitorNotAvailable`. After you install the CRDs, restart the operator.
 
 ### NetworkPolicy
 
@@ -266,11 +267,11 @@ See [TLS Encryption](../reference/backend/tls-encryption.md#cert-manager-certifi
 
 The operator uses standard Kubernetes conditions to communicate the state of a `Memcached` instance:
 
-| Condition     | Meaning                                                                                                                                         |
-|---------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
-| `Available`   | `True` when the StatefulSet has at least one ready pod                                                                                          |
-| `Progressing` | `True` when a rollout or scale operation is in progress                                                                                         |
-| `Degraded`    | `True` when fewer replicas than desired are ready, a referenced Secret is missing, or `issuerRef` is set and the operator found no cert-manager |
+| Condition     | Meaning                                                                                                                                                                                                                          |
+|---------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Available`   | `True` when the StatefulSet has at least one ready pod                                                                                                                                                                           |
+| `Progressing` | `True` when a rollout or scale operation is in progress                                                                                                                                                                          |
+| `Degraded`    | `True` when fewer replicas than desired are ready, a referenced Secret is missing, `issuerRef` is set and the operator found no cert-manager, or `monitoring.serviceMonitor` is set and the operator found no ServiceMonitor API |
 
 Condition updates use `meta.SetStatusCondition` to handle `lastTransitionTime` correctly -- the transition time is only updated when the condition's status value actually changes.
 

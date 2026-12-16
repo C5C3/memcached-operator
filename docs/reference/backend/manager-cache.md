@@ -17,18 +17,18 @@ cached whatever their labels, and Secrets are cached as stripped metadata.
 `--watch-namespaces` limits every kind to the listed namespaces (see
 [Namespace-Scoped Mode](namespace-scoped-mode.md)).
 
-| Kind                      | Cached form                    | Label selector | Number of cached objects                                                                  | Bytes per object |
-|---------------------------|--------------------------------|----------------|-------------------------------------------------------------------------------------------|------------------|
-| `Memcached`               | Full object                    | None           | Memcached instances in the watched namespaces                                             | 4.8 KiB          |
-| `StatefulSet`             | Full object                    | managed-by     | One per Memcached instance                                                                | 10.4 KiB         |
-| `Service`                 | Full object                    | managed-by     | One per Memcached instance                                                                | 3.2 KiB          |
-| `HorizontalPodAutoscaler` | Full object                    | managed-by     | One per instance with autoscaling enabled                                                 | 2.7 KiB          |
-| `PodDisruptionBudget`     | Full object                    | managed-by     | One per instance with the PodDisruptionBudget enabled                                     | 2.4 KiB          |
-| `NetworkPolicy`           | Full object                    | managed-by     | One per instance with the NetworkPolicy enabled                                           | 2.5 KiB          |
-| `ServiceMonitor`          | Full object                    | managed-by     | One per instance with the ServiceMonitor enabled                                          | 3.1 KiB          |
-| `Secret`                  | Metadata, five fields stripped | None           | Secrets in the watched namespaces                                                         | 0.7 KiB          |
-| `Deployment`              | Full object                    | managed-by     | Legacy Deployments not yet migrated                                                       | Not measured     |
-| `Certificate`             | Metadata                       | managed-by     | One per instance with `tls.issuerRef`; cached only when cert-manager was found at startup | Not measured     |
+| Kind                      | Cached form                    | Label selector | Number of cached objects                                                                                       | Bytes per object |
+|---------------------------|--------------------------------|----------------|----------------------------------------------------------------------------------------------------------------|------------------|
+| `Memcached`               | Full object                    | None           | Memcached instances in the watched namespaces                                                                  | 4.8 KiB          |
+| `StatefulSet`             | Full object                    | managed-by     | One per Memcached instance                                                                                     | 10.4 KiB         |
+| `Service`                 | Full object                    | managed-by     | One per Memcached instance                                                                                     | 3.2 KiB          |
+| `HorizontalPodAutoscaler` | Full object                    | managed-by     | One per instance with autoscaling enabled                                                                      | 2.7 KiB          |
+| `PodDisruptionBudget`     | Full object                    | managed-by     | One per instance with the PodDisruptionBudget enabled                                                          | 2.4 KiB          |
+| `NetworkPolicy`           | Full object                    | managed-by     | One per instance with the NetworkPolicy enabled                                                                | 2.5 KiB          |
+| `ServiceMonitor`          | Full object                    | managed-by     | One per instance with the ServiceMonitor enabled; cached only when the ServiceMonitor API was found at startup | 3.1 KiB          |
+| `Secret`                  | Metadata, five fields stripped | None           | Secrets in the watched namespaces                                                                              | 0.7 KiB          |
+| `Deployment`              | Full object                    | managed-by     | Legacy Deployments not yet migrated                                                                            | Not measured     |
+| `Certificate`             | Metadata                       | managed-by     | One per instance with `tls.issuerRef`; cached only when cert-manager was found at startup                      | Not measured     |
 
 "managed-by" stands for the selector
 `app.kubernetes.io/managed-by=memcached-operator`, which every list and watch

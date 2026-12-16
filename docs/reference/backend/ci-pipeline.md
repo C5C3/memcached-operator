@@ -149,6 +149,9 @@ were modified. The output `charts-changed` gates the `helm-lint` and
 `helm-e2e` jobs so they only run on a pull request when the chart or the
 workflow that tests it changes.
 
+`helm-e2e` installs cert-manager but, unlike `e2e`, not the ServiceMonitor CRD,
+so one job covers a cluster without the Prometheus Operator.
+
 ### helm-lint
 
 Depends on `detect-chart-changes` and, on a pull request, only runs when

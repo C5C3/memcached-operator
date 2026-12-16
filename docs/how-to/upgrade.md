@@ -541,6 +541,40 @@ TLS. The instances with TLS and monitoring restart again, one pod at a time
 with an empty cache, and report `memcached_up 0` as before. No stored data
 changes.
 
+## Upgrading to the optional ServiceMonitor CRD
+
+Up to v0.8.0 the operator needed the ServiceMonitor CRD of the Prometheus
+Operator, although the installation guide called it optional. Without the CRD
+it exited every two minutes and reconciled nothing. It now runs without the
+CRD.
+
+Where the CRD is installed, this change needs no action.
+
+Without the CRD, the operator reconciles every instance after the upgrade,
+including those it never reached before. An instance that sets
+`spec.monitoring.serviceMonitor` gets its other resources and reports
+`Degraded=True` with reason `ServiceMonitorNotAvailable`. Install the CRD and
+restart the operator, or remove `serviceMonitor` from the instance.
+
+### CRDs installed later need an operator restart
+
+The operator looks up the ServiceMonitor API once at startup. The exits used to
+hide that: the next start found a CRD that had been installed in the meantime.
+Now the operator keeps running and does not notice the CRD until you restart it:
+
+```bash
+kubectl rollout restart deployment -n memcached-operator-system --selector=control-plane=controller-manager
+```
+
+This also applies when one GitOps sync installs the operator and the Prometheus
+Operator together, because the operator can start before the CRDs exist. Sync
+the CRDs first, or restart the operator after the sync.
+
+### Rolling back needs the CRD again
+
+After a rollback to v0.8.0 on a cluster without the CRD, the operator exits
+every two minutes again. Install the CRD before you roll back.
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may

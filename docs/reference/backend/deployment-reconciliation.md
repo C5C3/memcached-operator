@@ -636,10 +636,18 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
         return ctrl.Result{}, reconcileErr
     }
 
-    // ... reconcileHPA, reconcileService, reconcilePDB, reconcileServiceMonitor, reconcileNetworkPolicy ...
+    // ... reconcileHPA, reconcileService, reconcilePDB ...
+
+    var serviceMonitorMissing bool
+    serviceMonitorMissing, reconcileErr = r.reconcileServiceMonitor(ctx, memcached)
+    if reconcileErr != nil {
+        return ctrl.Result{}, reconcileErr
+    }
+
+    // ... reconcileNetworkPolicy ...
 
     var statusResult ctrl.Result
-    statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets, certManagerMissing)
+    statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets, certManagerMissing, serviceMonitorMissing)
     if reconcileErr != nil {
         return ctrl.Result{}, reconcileErr
     }

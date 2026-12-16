@@ -52,6 +52,28 @@ install the Prometheus Operator CRDs:
 kubectl apply -f https://github.com/prometheus-operator/prometheus-operator/releases/latest/download/stripped-down-crds.yaml
 ```
 
+Without them, the operator runs and reconciles everything else. It looks up the
+ServiceMonitor API once at startup and logs one of these lines:
+
+```text
+ServiceMonitor API found; reconciling spec.monitoring.serviceMonitor
+ServiceMonitor API not found; spec.monitoring.serviceMonitor will not be reconciled until the operator restarts
+```
+
+If you install the CRDs after the operator, restart the operator so that it
+finds the API:
+
+```bash
+kubectl rollout restart deployment -n memcached-operator-system --selector=control-plane=controller-manager
+```
+
+Until then, a Memcached with `spec.monitoring.serviceMonitor` gets no
+ServiceMonitor and reports `Degraded` with reason `ServiceMonitorNotAvailable`.
+
+If one GitOps sync installs the operator and the Prometheus Operator together,
+the operator can start before the CRDs exist. Sync the CRDs first, or restart
+the operator after the sync.
+
 #### Verify prerequisites
 
 ```bash
