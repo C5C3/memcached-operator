@@ -4,6 +4,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,8 +51,9 @@ func newFakeClientWithMonitoring(objs ...client.Object) client.WithWatch {
 
 func newTestReconcilerWithMonitoring(c client.Client) *MemcachedReconciler {
 	return &MemcachedReconciler{
-		Client: c,
-		Scheme: testSchemeWithMonitoring(),
+		Client:                  c,
+		Scheme:                  testSchemeWithMonitoring(),
+		ServiceMonitorAvailable: true,
 	}
 }
 
@@ -747,7 +749,7 @@ func TestReconcileServiceMonitor_SkipsWhenDisabled(t *testing.T) {
 	c := newFakeClientWithMonitoring(mc)
 	r := newTestReconcilerWithMonitoring(c)
 
-	if err := r.reconcileServiceMonitor(context.Background(), mc); err != nil {
+	if _, err := r.reconcileServiceMonitor(context.Background(), mc); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -774,7 +776,7 @@ func TestReconcileServiceMonitor_CreatesServiceMonitor(t *testing.T) {
 	c := newFakeClientWithMonitoring(mc)
 	r := newTestReconcilerWithMonitoring(c)
 
-	if err := r.reconcileServiceMonitor(context.Background(), mc); err != nil {
+	if _, err := r.reconcileServiceMonitor(context.Background(), mc); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -821,7 +823,7 @@ func TestReconcileServiceMonitor_SkipsWhenMonitoringEnabledButNoServiceMonitorSp
 	c := newFakeClientWithMonitoring(mc)
 	r := newTestReconcilerWithMonitoring(c)
 
-	if err := r.reconcileServiceMonitor(context.Background(), mc); err != nil {
+	if _, err := r.reconcileServiceMonitor(context.Background(), mc); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -830,6 +832,172 @@ func TestReconcileServiceMonitor_SkipsWhenMonitoringEnabledButNoServiceMonitorSp
 	err := c.Get(context.Background(), client.ObjectKey{Name: testInstanceName, Namespace: testDefaultNamespace}, sm)
 	if err == nil {
 		t.Error("expected ServiceMonitor to not be created when ServiceMonitor spec is nil")
+	}
+}
+
+// serviceMonitorMemcached returns a Memcached named testInstanceName with the given spec.monitoring.
+func serviceMonitorMemcached(monitoring *memcachedv1beta1.MonitoringSpec) *memcachedv1beta1.Memcached {
+	return &memcachedv1beta1.Memcached{
+		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace, UID: testInstanceUID},
+		Spec:       memcachedv1beta1.MemcachedSpec{Monitoring: monitoring},
+	}
+}
+
+func TestReconcileServiceMonitor_NotAvailable(t *testing.T) {
+	requested := &memcachedv1beta1.MonitoringSpec{Enabled: true, ServiceMonitor: &memcachedv1beta1.ServiceMonitorSpec{}}
+	tests := []struct {
+		name        string
+		monitoring  *memcachedv1beta1.MonitoringSpec
+		noRecorder  bool
+		wantMissing bool
+		wantEvents  []string
+	}{
+		{name: "spec.monitoring is nil"},
+		{
+			name:       "spec.monitoring is disabled",
+			monitoring: &memcachedv1beta1.MonitoringSpec{ServiceMonitor: &memcachedv1beta1.ServiceMonitorSpec{}},
+		},
+		{name: "spec.monitoring.serviceMonitor is nil", monitoring: &memcachedv1beta1.MonitoringSpec{Enabled: true}},
+		{
+			name:        "ServiceMonitor requested",
+			monitoring:  requested,
+			wantMissing: true,
+			wantEvents:  []string{"Warning ServiceMonitorNotAvailable " + msgServiceMonitorNotAvailable},
+		},
+		{name: "ServiceMonitor requested without a recorder", monitoring: requested, noRecorder: true, wantMissing: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := serviceMonitorMemcached(tt.monitoring)
+			recorder := events.NewFakeRecorder(10)
+			r := newTestReconcilerWithMonitoring(newFakeClientWithMonitoring(mc))
+			r.ServiceMonitorAvailable = false
+			if !tt.noRecorder {
+				r.Recorder = recorder
+			}
+
+			missing, err := r.reconcileServiceMonitor(context.Background(), mc)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if missing != tt.wantMissing {
+				t.Errorf("serviceMonitorMissing = %v, want %v", missing, tt.wantMissing)
+			}
+			if got := drainEvents(recorder); !slices.Equal(got, tt.wantEvents) {
+				t.Errorf("events = %q, want %q", got, tt.wantEvents)
+			}
+		})
+	}
+}
+
+func TestReconcileServiceMonitor_RequestErrors(t *testing.T) {
+	requestErr := apierrors.NewServiceUnavailable("x")
+	tests := []struct {
+		name       string
+		monitoring *memcachedv1beta1.MonitoringSpec
+		funcs      interceptor.Funcs
+		wantPrefix string
+	}{
+		{
+			name:       "create fails",
+			monitoring: &memcachedv1beta1.MonitoringSpec{Enabled: true, ServiceMonitor: &memcachedv1beta1.ServiceMonitorSpec{}},
+			funcs: interceptor.Funcs{
+				Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+					return requestErr
+				},
+			},
+			wantPrefix: "reconciling ServiceMonitor: ",
+		},
+		{
+			name: "delete fails",
+			funcs: interceptor.Funcs{
+				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+					return requestErr
+				},
+			},
+			wantPrefix: "deleting ServiceMonitor: ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := serviceMonitorMemcached(tt.monitoring)
+			r := newTestReconcilerWithMonitoring(interceptor.NewClient(newFakeClientWithMonitoring(mc), tt.funcs))
+
+			missing, err := r.reconcileServiceMonitor(context.Background(), mc)
+			if missing {
+				t.Error("serviceMonitorMissing = true, want false")
+			}
+			if !errors.Is(err, requestErr) {
+				t.Fatalf("expected an error wrapping %v, got %v", requestErr, err)
+			}
+			if !strings.HasPrefix(err.Error(), tt.wantPrefix) {
+				t.Errorf("expected the message to start with %q, got %q", tt.wantPrefix, err.Error())
+			}
+		})
+	}
+}
+
+func TestReconcile_ServiceMonitorNotAvailable_NoServiceMonitorRequest(t *testing.T) {
+	tests := []struct {
+		name       string
+		monitoring *memcachedv1beta1.MonitoringSpec
+	}{
+		{name: "ServiceMonitor not requested"},
+		{
+			name:       "ServiceMonitor requested",
+			monitoring: &memcachedv1beta1.MonitoringSpec{Enabled: true, ServiceMonitor: &memcachedv1beta1.ServiceMonitorSpec{}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := serviceMonitorMemcached(tt.monitoring)
+			var requests []string
+			// A typed ServiceMonitor carries no GVK, so the client's scheme resolves it.
+			record := func(c client.Client, verb string, obj runtime.Object) {
+				gvk, err := c.GroupVersionKindFor(obj)
+				if err != nil {
+					t.Errorf("failed to resolve the kind of %T: %v", obj, err)
+				}
+				if gvk.Group == serviceMonitorGVK.Group {
+					requests = append(requests, verb+" "+gvk.Kind)
+				}
+			}
+			c := interceptor.NewClient(newReconcileTestClient(mc), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					record(c, "get", obj)
+					return c.Get(ctx, key, obj, opts...)
+				},
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					record(c, "list", list)
+					return c.List(ctx, list, opts...)
+				},
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					record(c, "create", obj)
+					return c.Create(ctx, obj, opts...)
+				},
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					record(c, "update", obj)
+					return c.Update(ctx, obj, opts...)
+				},
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					record(c, "patch", obj)
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					record(c, "delete", obj)
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			r := newTestReconcilerWithMonitoring(c)
+			r.ServiceMonitorAvailable = false
+
+			if _, err := r.Reconcile(context.Background(), reconcileRequest(mc)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(requests) != 0 {
+				t.Errorf("expected no request for the ServiceMonitor kind, got %v", requests)
+			}
+		})
 	}
 }
 

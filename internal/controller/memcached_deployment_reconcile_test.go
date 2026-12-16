@@ -32,6 +32,8 @@ func reconcileOnce(mc *memcachedv1beta1.Memcached) (ctrl.Result, error) {
 	r := &controller.MemcachedReconciler{
 		Client: k8sClient,
 		Scheme: scheme.Scheme,
+		// The suite installs the ServiceMonitor CRD.
+		ServiceMonitorAvailable: true,
 	}
 	return r.Reconcile(ctx, ctrl.Request{
 		NamespacedName: client.ObjectKeyFromObject(mc),

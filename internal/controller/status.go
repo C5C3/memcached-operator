@@ -35,22 +35,26 @@ const (
 
 // Condition reason constants.
 const (
-	ConditionReasonAvailable               = "Available"
-	ConditionReasonUnavailable             = "Unavailable"
-	ConditionReasonProgressing             = "Progressing"
-	ConditionReasonProgressingComplete     = "ProgressingComplete"
-	ConditionReasonDegraded                = "Degraded"
-	ConditionReasonNotDegraded             = "NotDegraded"
-	ConditionReasonSecretNotFound          = "SecretNotFound"
-	ConditionReasonCertManagerNotAvailable = "CertManagerNotAvailable"
-	ConditionReasonReady                   = "MemcachedReady"
-	ConditionReasonNotReady                = "MemcachedNotReady"
+	ConditionReasonAvailable                  = "Available"
+	ConditionReasonUnavailable                = "Unavailable"
+	ConditionReasonProgressing                = "Progressing"
+	ConditionReasonProgressingComplete        = "ProgressingComplete"
+	ConditionReasonDegraded                   = "Degraded"
+	ConditionReasonNotDegraded                = "NotDegraded"
+	ConditionReasonSecretNotFound             = "SecretNotFound"
+	ConditionReasonCertManagerNotAvailable    = "CertManagerNotAvailable"
+	ConditionReasonServiceMonitorNotAvailable = "ServiceMonitorNotAvailable"
+	ConditionReasonReady                      = "MemcachedReady"
+	ConditionReasonNotReady                   = "MemcachedNotReady"
 )
 
 const msgWaitingForStatefulSet = "Waiting for StatefulSet to be created"
 
 const msgCertManagerNotAvailable = "spec.security.tls.issuerRef is set, but the cert-manager.io/v1 Certificate API " +
 	"was not found when the operator started; install cert-manager and restart the operator"
+
+const msgServiceMonitorNotAvailable = "spec.monitoring.serviceMonitor is set, but the monitoring.coreos.com/v1 ServiceMonitor API " +
+	"was not found when the operator started; install the Prometheus Operator CRDs and restart the operator"
 
 // statusConflictRequeueAfter is the delay before the pass that follows a 409 Conflict
 // on the status write.
@@ -128,7 +132,9 @@ func (rs replicaState) progressingCondition() metav1.Condition {
 	}
 }
 
-func (rs replicaState) degradedCondition(missingSecrets []string, certManagerMissing bool) metav1.Condition {
+// degradedCondition checks the reasons in the order of their rank. A missing ServiceMonitor
+// causes none of the others, so it ranks last and hides none of them.
+func (rs replicaState) degradedCondition(missingSecrets []string, certManagerMissing, serviceMonitorMissing bool) metav1.Condition {
 	var status metav1.ConditionStatus
 	var reason, msg string
 	switch {
@@ -140,17 +146,21 @@ func (rs replicaState) degradedCondition(missingSecrets []string, certManagerMis
 		status = metav1.ConditionTrue
 		reason = ConditionReasonSecretNotFound
 		msg = fmt.Sprintf("Referenced Secrets not found: %s", strings.Join(missingSecrets, ", "))
-	default:
-		degraded := rs.desired > 0 && rs.ready < rs.desired
-		status, reason = metav1.ConditionFalse, ConditionReasonNotDegraded
-		msg = fmt.Sprintf("All %d desired replicas are ready", rs.desired)
-		if degraded {
-			status, reason = metav1.ConditionTrue, ConditionReasonDegraded
-			msg = msgWaitingForStatefulSet
-			if rs.hasWorkload {
-				msg = fmt.Sprintf("Only %d/%d replicas are ready", rs.ready, rs.desired)
-			}
+	case rs.desired > 0 && rs.ready < rs.desired:
+		status = metav1.ConditionTrue
+		reason = ConditionReasonDegraded
+		msg = msgWaitingForStatefulSet
+		if rs.hasWorkload {
+			msg = fmt.Sprintf("Only %d/%d replicas are ready", rs.ready, rs.desired)
 		}
+	case serviceMonitorMissing:
+		status = metav1.ConditionTrue
+		reason = ConditionReasonServiceMonitorNotAvailable
+		msg = msgServiceMonitorNotAvailable
+	default:
+		status = metav1.ConditionFalse
+		reason = ConditionReasonNotDegraded
+		msg = fmt.Sprintf("All %d desired replicas are ready", rs.desired)
 	}
 	return metav1.Condition{
 		Type: ConditionTypeDegraded, Status: status, Reason: reason,
@@ -182,14 +192,16 @@ func (rs replicaState) readyCondition() metav1.Condition {
 // If sts is nil (StatefulSet not yet created), it reports unavailable/progressing/degraded.
 // When missingSecrets is non-empty, the Degraded condition is set to SecretNotFound regardless of replica counts.
 // When certManagerMissing is true, the Degraded condition is set to CertManagerNotAvailable, ahead of SecretNotFound.
+// When serviceMonitorMissing is true and nothing else degrades the instance, the Degraded condition is set to
+// ServiceMonitorNotAvailable, also at zero desired replicas.
 // When hpaActive is true, the desired replica count is sourced from the StatefulSet status (HPA-managed)
 // rather than from mc.Spec.Replicas.
-func computeConditions(mc *memcachedv1beta1.Memcached, sts *appsv1.StatefulSet, missingSecrets []string, hpaActive, certManagerMissing bool) []metav1.Condition {
+func computeConditions(mc *memcachedv1beta1.Memcached, sts *appsv1.StatefulSet, missingSecrets []string, hpaActive, certManagerMissing, serviceMonitorMissing bool) []metav1.Condition {
 	rs := newReplicaState(mc, sts, hpaActive)
 	return []metav1.Condition{
 		rs.availableCondition(),
 		rs.progressingCondition(),
-		rs.degradedCondition(missingSecrets, certManagerMissing),
+		rs.degradedCondition(missingSecrets, certManagerMissing, serviceMonitorMissing),
 		rs.readyCondition(),
 	}
 }
@@ -211,10 +223,11 @@ func buildServerList(workloadName, serviceName, namespace string, replicas int32
 // reconcileStatus fetches the owned StatefulSet, computes conditions, and updates the Memcached status.
 // missingSecrets is the list of Secret names that could not be found during StatefulSet reconciliation.
 // certManagerMissing reports that mc needs a cert-manager Certificate the operator cannot create.
+// serviceMonitorMissing reports that mc requests a ServiceMonitor the operator cannot create.
 // A 409 Conflict on the status write drops the computed status and returns
 // RequeueAfter: statusConflictRequeueAfter without an error. Any other failure returns a wrapped error
 // with a zero result.
-func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcachedv1beta1.Memcached, missingSecrets []string, certManagerMissing bool) (ctrl.Result, error) {
+func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcachedv1beta1.Memcached, missingSecrets []string, certManagerMissing, serviceMonitorMissing bool) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
 	// Fetch the current StatefulSet.
@@ -229,7 +242,7 @@ func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcached
 	}
 
 	// Compute new conditions.
-	newConditions := computeConditions(mc, sts, missingSecrets, mc.IsAutoscalingEnabled(), certManagerMissing)
+	newConditions := computeConditions(mc, sts, missingSecrets, mc.IsAutoscalingEnabled(), certManagerMissing, serviceMonitorMissing)
 	for _, c := range newConditions {
 		meta.SetStatusCondition(&mc.Status.Conditions, c)
 	}

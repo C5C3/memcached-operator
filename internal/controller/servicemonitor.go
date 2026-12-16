@@ -2,11 +2,29 @@
 package controller
 
 import (
+	"fmt"
+
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	memcachedv1beta1 "github.com/c5c3/memcached-operator/api/v1beta1"
 )
+
+// serviceMonitorGVK is the group, version, and kind of a Prometheus Operator ServiceMonitor.
+var serviceMonitorGVK = monitoringv1.SchemeGroupVersion.WithKind(monitoringv1.ServiceMonitorsKind)
+
+// serviceMonitorAvailable reports whether mapper knows the ServiceMonitor kind. A no-match
+// error means the Prometheus Operator CRDs are not installed; any other error is returned.
+func serviceMonitorAvailable(mapper meta.RESTMapper) (bool, error) {
+	if _, err := mapper.RESTMapping(serviceMonitorGVK.GroupKind(), serviceMonitorGVK.Version); err != nil {
+		if meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("checking for the ServiceMonitor API: %w", err)
+	}
+	return true, nil
+}
 
 // constructServiceMonitor sets the desired state of the ServiceMonitor based on the Memcached CR spec.
 // It mutates sm in-place and is designed to be called from within controllerutil.CreateOrUpdate.
