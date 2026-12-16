@@ -73,15 +73,16 @@ CRD_SOURCE ?= config/crd/bases/memcached.c5c3.io_memcacheds.yaml
 .PHONY: helm-sync-crds
 helm-sync-crds: ## Sync CRD from config/crd/bases/ to Helm chart (crds/ and templates/).
 	@cp $(CRD_SOURCE) $(HELM_CHART_DIR)/crds/
-	@# Regenerate the Helm-managed CRD template: add guard, labels, and footer
+	@# Regenerate the Helm-managed CRD template: add guard, keep policy, labels, and footer
 	@{ \
 		echo '{{/*'; \
 		echo 'CRD template for Helm-managed CRD upgrades.'; \
 		echo 'Disabled by default — only rendered when crds.managedByHelm is true.'; \
 		echo 'When disabled, the CRD in crds/ directory is used (installed on first helm install only).'; \
+		echo 'On a fresh cluster, install with --skip-crds so that Helm does not create the crds/ copy first.'; \
 		echo '*/}}'; \
 		echo '{{- if .Values.crds.managedByHelm }}'; \
-		sed -e '1d' -e '/^  name: memcacheds/i\  labels:\n    {{- include "memcached-operator.labels" . | nindent 4 }}' $(CRD_SOURCE); \
+		sed -e '1d' -e '/^    controller-gen.kubebuilder.io\/version:/a\\    helm.sh/resource-policy: keep' -e '/^  name: memcacheds/i\  labels:\n    {{- include "memcached-operator.labels" . | nindent 4 }}' $(CRD_SOURCE); \
 		echo '{{- end }}'; \
 	} > $(HELM_CHART_DIR)/templates/crd-template.yaml
 	@echo "Synced CRD to Helm chart: crds/ and templates/crd-template.yaml"

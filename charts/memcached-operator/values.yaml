@@ -86,6 +86,7 @@ logLevel: info
 # -- CRD management configuration
 crds:
   # -- If true, CRD is rendered as a Helm template for helm-managed upgrades
+  # and kept on helm uninstall. A fresh install also needs --skip-crds (see README.md).
   # If false (default), CRD is only in crds/ directory (installed on first install, not upgraded)
   managedByHelm: false
 

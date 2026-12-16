@@ -58,6 +58,16 @@ tests:
           path: metadata.labels["app.kubernetes.io/managed-by"]
           value: Helm
 
+  - it: should mark the CRD with the Helm keep policy
+    set:
+      crds.managedByHelm: true
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - exists:
+          path: metadata.annotations["controller-gen.kubebuilder.io/version"]
+
   - it: should set correct CRD spec fields
     set:
       crds.managedByHelm: true
