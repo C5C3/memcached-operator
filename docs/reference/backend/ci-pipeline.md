@@ -152,6 +152,11 @@ workflow that tests it changes.
 `helm-e2e` installs cert-manager but, unlike `e2e`, not the ServiceMonitor CRD,
 so one job covers a cluster without the Prometheus Operator.
 
+`helm-e2e` also covers the Helm-managed CRD. After the smoke tests it upgrades
+the release to `crds.managedByHelm=true` and rolls back, reinstalls the chart
+with `--skip-crds` on the cluster without the CRD, and uninstalls it. The job
+fails when the rollback or the uninstall deletes the CRD.
+
 ### helm-lint
 
 Depends on `detect-chart-changes` and, on a pull request, only runs when

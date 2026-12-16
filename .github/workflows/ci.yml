@@ -412,6 +412,7 @@ jobs:
     env:
       RELEASE_NAME: helm-e2e
       RELEASE_NAMESPACE: helm-e2e-system
+      CRD_NAME: memcacheds.memcached.c5c3.io
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -514,6 +515,53 @@ jobs:
           done
           echo "Expected status.serverList[0] to be '${expected}', got '${actual}'"
           exit 1
+
+      - name: Verify rollback keeps the Helm-managed CRD
+        run: |
+          before=$(kubectl get crd "$CRD_NAME" -o jsonpath='{.metadata.uid}')
+          helm upgrade "$RELEASE_NAME" charts/memcached-operator \
+            --namespace "$RELEASE_NAMESPACE" --reuse-values \
+            --set crds.managedByHelm=true --take-ownership \
+            --wait --timeout 120s
+          manager=$(kubectl get crd "$CRD_NAME" \
+            -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}')
+          echo "managed-by: '${manager}'"
+          [ "$manager" = "Helm" ]
+          helm rollback "$RELEASE_NAME" 1 \
+            --namespace "$RELEASE_NAMESPACE" --wait --timeout 120s
+          after=$(kubectl get crd "$CRD_NAME" \
+            -o jsonpath='{.metadata.uid}{.metadata.deletionTimestamp}')
+          echo "CRD before: '${before}', after: '${after}'"
+          [ "$after" = "$before" ]
+
+      - name: Reinstall with the Helm-managed CRD
+        run: |
+          helm uninstall "$RELEASE_NAME" \
+            --namespace "$RELEASE_NAMESPACE" --wait --timeout 120s
+          kubectl delete crd "$CRD_NAME" --timeout=120s
+          helm install "$RELEASE_NAME" charts/memcached-operator \
+            --namespace "$RELEASE_NAMESPACE" \
+            --skip-crds --set crds.managedByHelm=true \
+            --set webhook.enabled=false \
+            --set certmanager.enabled=false \
+            --set image.repository=controller \
+            --set image.tag=ci \
+            --set image.pullPolicy=Never \
+            --wait --timeout 120s
+
+      - name: Verify uninstall keeps the Helm-managed CRD
+        run: |
+          kubectl create namespace helm-e2e-managed
+          kubectl apply -f config/samples/memcached_v1beta1_minimal.yaml \
+            -n helm-e2e-managed
+          before=$(kubectl get crd "$CRD_NAME" -o jsonpath='{.metadata.uid}')
+          helm uninstall "$RELEASE_NAME" \
+            --namespace "$RELEASE_NAMESPACE" --wait --timeout 120s
+          after=$(kubectl get crd "$CRD_NAME" \
+            -o jsonpath='{.metadata.uid}{.metadata.deletionTimestamp}')
+          echo "CRD before: '${before}', after: '${after}'"
+          [ "$after" = "$before" ]
+          kubectl get memcached memcached-dev -n helm-e2e-managed
 
       - name: Debug failure
         if: failure()
