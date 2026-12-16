@@ -260,18 +260,23 @@ a deliberate operation.
 When enabled, `templates/crd-template.yaml` renders the CRD as a regular Helm
 template resource:
 
-- **Install**: CRD is created as part of the release (in addition to the
-  `crds/` directory copy).
+- **Install**: CRD is created as part of the release. A fresh install needs
+  `--skip-crds`. Without it, Helm creates the `crds/` directory copy first, and
+  the install fails because the release does not own that copy.
 - **Upgrade**: CRD is updated on `helm upgrade`, enabling automated CRD
   lifecycle management.
-- **Uninstall**: CRD is deleted on `helm uninstall` (which also deletes all
-  Memcached custom resources).
+- **Uninstall**: Helm keeps the CRD and all Memcached custom resources on
+  `helm uninstall`, and also on a `helm rollback` to a revision without the
+  template. Releases last deployed with chart 0.8.0 or older are the exception
+  (see [Upgrade](../../how-to/upgrade.md#upgrading-to-the-kept-helm-managed-crd)).
 
-The template includes standard chart labels via `memcached-operator.labels`.
+The template includes standard chart labels via `memcached-operator.labels` and
+the annotation `helm.sh/resource-policy: keep`, which `make helm-sync-crds` adds.
+The copy in `crds/` does not carry the annotation.
 
 ```bash
 # Enable Helm-managed CRD upgrades:
-helm install my-release ./charts/memcached-operator --set crds.managedByHelm=true
+helm install my-release ./charts/memcached-operator --skip-crds --set crds.managedByHelm=true
 ```
 
 ---

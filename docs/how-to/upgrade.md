@@ -154,11 +154,15 @@ Or let Helm manage the CRD:
 ```bash
 helm upgrade memcached-operator oci://ghcr.io/c5c3/charts/memcached-operator \
   --version <new-version> \
-  --set crds.managedByHelm=true
+  --set crds.managedByHelm=true \
+  --take-ownership
 ```
 
-Switching to `crds.managedByHelm=true` on an existing install requires adopting
-the existing CRD into Helm first. The chart README describes both strategies.
+`--take-ownership` adopts the existing CRD into the release and needs Helm 3.17
+or later. For older versions, the
+[chart README](https://github.com/c5c3/memcached-operator/blob/main/charts/memcached-operator/README.md#adopt-an-existing-crd)
+shows how to adopt the CRD by hand. It also names the flag that Helm 4 can need
+after a `kubectl apply` of the CRD.
 
 ### The operator needs StatefulSet permissions
 
@@ -574,6 +578,63 @@ the CRDs first, or restart the operator after the sync.
 
 After a rollback to v0.8.0 on a cluster without the CRD, the operator exits
 every two minutes again. Install the CRD before you roll back.
+
+## Upgrading to the kept Helm-managed CRD
+
+This section applies only to Helm releases with `crds.managedByHelm=true`. Up to
+chart 0.8.0, `helm uninstall` of such a release deleted the CRD and with it every
+Memcached in the cluster. A `helm rollback` to a revision without the value did
+the same. The chart now sets `helm.sh/resource-policy: keep` on the CRD, and both
+commands leave the CRD and all Memcached resources in place.
+
+### Upgrade with the value set before anything else
+
+Upgrade the release to the new chart with the value still `true`, before you
+uninstall the release or turn the value off:
+
+```bash
+helm upgrade memcached-operator oci://ghcr.io/c5c3/charts/memcached-operator \
+  --namespace memcached-operator-system \
+  --version <new-version> \
+  --set crds.managedByHelm=true
+```
+
+Add the other values that the release uses. With `--set` or `-f`, and without
+`--reuse-values`, Helm resets every value that the command does not name. An
+upgrade that only sets another value therefore turns `crds.managedByHelm` off.
+
+Both other orders delete the CRD and every Memcached:
+
+- Uninstalling the release while chart 0.8.0 or older is deployed. Helm reads the
+  policy from the manifest stored in the release, so annotating the CRD in the
+  cluster does not help.
+- Upgrading from chart 0.8.0 with `true` straight to the new chart with `false`.
+  Helm reads the policy from the CRD in the cluster, which does not have it yet.
+  Turn the value off in a second upgrade.
+
+### Rolling back a release with the kept CRD
+
+A rollback to a revision of chart 0.8.0 or older with the value set keeps the CRD
+but removes the annotation. A later `helm uninstall`, or an upgrade without the
+value, then deletes the CRD. Upgrade to the new chart with the value set again
+before you do either.
+
+With Helm 3, and with Helm 4 for a release that Helm 3 installed, a rollback from
+a revision without the Helm-managed CRD to one with it fails, because the kept
+CRD already exists. The CRD and all Memcached resources stay, but the rollback is
+incomplete and the release is marked `failed`. Instead of the rollback, run
+`helm upgrade` with the chart version and values of that revision and
+`--set crds.managedByHelm=true`. After a failed rollback the same command repairs
+the release, but it leaves behind resources that only the newer revision had.
+
+### Removing the CRD takes an explicit command
+
+To remove the CRD and every Memcached in the cluster, delete the CRD after
+`helm uninstall`:
+
+```bash
+kubectl delete crd memcacheds.memcached.c5c3.io
+```
 
 ## CRD Update
 
