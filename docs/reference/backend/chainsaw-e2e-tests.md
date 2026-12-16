@@ -92,12 +92,12 @@ test-e2e: chainsaw ## Run end-to-end tests against a kind cluster using Chainsaw
 
 Before running `make test-e2e`, the following must be in place:
 
-| Prerequisite           | Purpose                               | Setup Command                                                                                               |
-|------------------------|---------------------------------------|-------------------------------------------------------------------------------------------------------------|
-| kind cluster running   | Target cluster for tests              | `kind create cluster`                                                                                       |
-| Operator deployed      | Controller manager running in cluster | `make deploy IMG=<image>`                                                                                   |
-| cert-manager installed | Webhook TLS certificates              | `kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.16.1/cert-manager.yaml` |
-| ServiceMonitor CRD     | Required for monitoring-toggle test   | Install via Prometheus Operator CRDs                                                                        |
+| Prerequisite           | Purpose                                                                     | Setup Command                                                                                               |
+|------------------------|-----------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------|
+| kind cluster running   | Target cluster for tests                                                    | `kind create cluster`                                                                                       |
+| Operator deployed      | Controller manager running in cluster                                       | `make deploy IMG=<image>`                                                                                   |
+| cert-manager installed | Webhook TLS certificates                                                    | `kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.16.1/cert-manager.yaml` |
+| ServiceMonitor CRD     | Required for the monitoring-toggle, cr-deletion, and owner-references tests | Install via Prometheus Operator CRDs before you deploy the operator, or restart the operator afterwards     |
 
 ### Shared Test Fixtures (`test/e2e/resources/`)
 
@@ -420,7 +420,7 @@ metrics port to the Service.
 | assert-exporter-sidecar-removed     | `assert`                         | StatefulSet has 1 container (memcached only)                |
 | assert-servicemonitor-deleted       | `error`                          | ServiceMonitor is removed                                   |
 
-**Prerequisite**: ServiceMonitor CRD must be installed in the cluster.
+**Prerequisite**: The ServiceMonitor CRD must be installed when the operator starts.
 
 ### 5. PDB Creation (REQ-006)
 
@@ -1322,7 +1322,7 @@ scrapes the exporters from a Pod (scenario 28). This means:
 |----------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
 | Pod scheduling time varies                         | Assert timeouts may need adjustment in slow CI                                                                                      | Global assert timeout set to 120s                                                                                          |
 | cert-manager required                              | Webhook, TLS/mTLS, tls-issuer, tls-client-auth, and exporter-tls tests fail without cert-manager                                    | Documented as prerequisite; tests fail clearly with connection refused                                                     |
-| ServiceMonitor CRD required                        | monitoring-toggle and cr-deletion tests fail without CRD                                                                            | Documented as prerequisite; Chainsaw reports clear assertion error                                                         |
+| ServiceMonitor CRD required                        | monitoring-toggle, cr-deletion, and owner-references tests fail when the operator started without the CRD                           | Documented as prerequisite; Chainsaw reports clear assertion error                                                         |
 | Sequential execution                               | Full suite takes longer than parallel execution                                                                                     | `parallel: 1` avoids resource contention on small clusters                                                                 |
 | No runtime protocol testing for SASL               | The SASL test verifies StatefulSet spec, not actual memcached protocol                                                              | The SASL test stays fast and deterministic. The TLS and mTLS tests connect from a client Pod in the cluster                |
 | Certificate issuance delay                         | cert-manager may take time to issue certificates in CI                                                                              | Explicit `assert-certificate-ready` step waits for Ready=True within 120s                                                  |
@@ -1378,8 +1378,11 @@ Common causes:
 
 ### ServiceMonitor CRD missing
 
-The monitoring-toggle and cr-deletion tests require the ServiceMonitor CRD.
-If assertions fail with `no matches for kind "ServiceMonitor"`:
+The monitoring-toggle, cr-deletion, and owner-references tests require the
+ServiceMonitor CRD, and the operator must find it at startup. If assertions fail
+with `no matches for kind "ServiceMonitor"`, the CRD is missing. If the
+ServiceMonitor is never created and the CR reports `Degraded` with reason
+`ServiceMonitorNotAvailable`, the CRD was installed after the operator started:
 
 ```bash
 # Install Prometheus Operator CRDs
@@ -1387,6 +1390,9 @@ kubectl apply -f https://raw.githubusercontent.com/prometheus-operator/prometheu
 
 # Verify the CRD is installed
 kubectl get crd servicemonitors.monitoring.coreos.com
+
+# Restart the operator so that it finds the CRD
+kubectl rollout restart deployment -n memcached-operator-system --selector=control-plane=controller-manager
 ```
 
 ### Pod scheduling timeout

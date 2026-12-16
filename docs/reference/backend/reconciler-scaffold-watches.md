@@ -10,28 +10,31 @@ operator's `ClusterRole`.
 
 The reconciler struct embeds the controller-runtime client and carries the
 runtime scheme, an event recorder, an uncached reader, and whether the
-cert-manager Certificate API was found:
+cert-manager Certificate API and the ServiceMonitor API were found:
 
 ```go
 type MemcachedReconciler struct {
     client.Client
-    Scheme               *runtime.Scheme
-    Recorder             events.EventRecorder
-    APIReader            client.Reader
-    CertManagerAvailable bool
+    Scheme                  *runtime.Scheme
+    Recorder                events.EventRecorder
+    APIReader               client.Reader
+    CertManagerAvailable    bool
+    ServiceMonitorAvailable bool
 }
 ```
 
-| Field                  | Type                   | Description                                                                                                                                                                                                |
-|------------------------|------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `Client`               | `client.Client`        | Embedded controller-runtime client for reading/writing Kubernetes objects                                                                                                                                  |
-| `Scheme`               | `*runtime.Scheme`      | Runtime scheme for GVK resolution (serialization, deserialization, watches)                                                                                                                                |
-| `Recorder`             | `events.EventRecorder` | Kubernetes event recorder for emitting events on Memcached CRs                                                                                                                                             |
-| `APIReader`            | `client.Reader`        | Reader that bypasses the cache; `SetupWithManager` sets it when it is nil                                                                                                                                  |
-| `CertManagerAvailable` | `bool`                 | Whether the `cert-manager.io/v1` Certificate API was found; `SetupWithManager` sets it at startup. While it is `false`, a CR with `spec.security.tls.issuerRef` gets no Certificate and reports `Degraded` |
+| Field                     | Type                   | Description                                                                                                                                                                                                               |
+|---------------------------|------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Client`                  | `client.Client`        | Embedded controller-runtime client for reading/writing Kubernetes objects                                                                                                                                                 |
+| `Scheme`                  | `*runtime.Scheme`      | Runtime scheme for GVK resolution (serialization, deserialization, watches)                                                                                                                                               |
+| `Recorder`                | `events.EventRecorder` | Kubernetes event recorder for emitting events on Memcached CRs                                                                                                                                                            |
+| `APIReader`               | `client.Reader`        | Reader that bypasses the cache; `SetupWithManager` sets it when it is nil                                                                                                                                                 |
+| `CertManagerAvailable`    | `bool`                 | Whether the `cert-manager.io/v1` Certificate API was found; `SetupWithManager` sets it at startup. While it is `false`, a CR with `spec.security.tls.issuerRef` gets no Certificate and reports `Degraded`                |
+| `ServiceMonitorAvailable` | `bool`                 | Whether the `monitoring.coreos.com/v1` ServiceMonitor API was found; `SetupWithManager` sets it at startup. While it is `false`, a CR with `spec.monitoring.serviceMonitor` gets no ServiceMonitor and reports `Degraded` |
 
-A reconciler that a test builds by hand keeps `CertManagerAvailable` at its
-zero value, `false`, and touches no Certificate.
+A reconciler that a test builds by hand keeps both fields at their zero value,
+`false`, and touches no Certificate and no ServiceMonitor. A test that expects a
+ServiceMonitor sets `ServiceMonitorAvailable: true`.
 
 The struct satisfies the `reconcile.Reconciler` interface by implementing the
 `Reconcile(ctx, ctrl.Request) (ctrl.Result, error)` method.
@@ -62,8 +65,10 @@ if err = (&controller.MemcachedReconciler{
   the cache. The reconciler reads Secret payloads through it, and objects the
   label-filtered cache cannot see (see [Manager Cache](manager-cache.md)).
 
-`main.go` does not set `CertManagerAvailable`; `SetupWithManager` does (see
-[Conditional Certificate Watch](#conditional-certificate-watch)).
+`main.go` sets neither `CertManagerAvailable` nor `ServiceMonitorAvailable`;
+`SetupWithManager` does (see
+[Conditional Certificate Watch](#conditional-certificate-watch) and
+[ServiceMonitor Watch](#servicemonitor-watch)).
 
 ---
 
@@ -126,14 +131,15 @@ func (r *MemcachedReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 ### Watch Types
 
-| Method | Resource Type                 | API Group           | Trigger Condition                                                                                                      |
-|--------|-------------------------------|---------------------|------------------------------------------------------------------------------------------------------------------------|
-| `For`  | `Memcached`                   | `memcached.c5c3.io` | Any create, update, or delete of a Memcached CR                                                                        |
-| `Owns` | `StatefulSet`                 | `apps`              | Changes to StatefulSets with an owner reference pointing to a Memcached CR                                             |
-| `Owns` | `Service`                     | (core)              | Changes to Services with an owner reference pointing to a Memcached CR                                                 |
-| `Owns` | `PodDisruptionBudget`         | `policy`            | Changes to PDBs with an owner reference pointing to a Memcached CR                                                     |
-| `Owns` | `NetworkPolicy`               | `networking.k8s.io` | Changes to NetworkPolicies with an owner reference pointing to a Memcached CR                                          |
-| `Owns` | `Certificate` (metadata only) | `cert-manager.io`   | Changes to Certificates with an owner reference pointing to a Memcached CR; only when `CertManagerAvailable` is `true` |
+| Method | Resource Type                 | API Group               | Trigger Condition                                                                                                            |
+|--------|-------------------------------|-------------------------|------------------------------------------------------------------------------------------------------------------------------|
+| `For`  | `Memcached`                   | `memcached.c5c3.io`     | Any create, update, or delete of a Memcached CR                                                                              |
+| `Owns` | `StatefulSet`                 | `apps`                  | Changes to StatefulSets with an owner reference pointing to a Memcached CR                                                   |
+| `Owns` | `Service`                     | (core)                  | Changes to Services with an owner reference pointing to a Memcached CR                                                       |
+| `Owns` | `PodDisruptionBudget`         | `policy`                | Changes to PDBs with an owner reference pointing to a Memcached CR                                                           |
+| `Owns` | `NetworkPolicy`               | `networking.k8s.io`     | Changes to NetworkPolicies with an owner reference pointing to a Memcached CR                                                |
+| `Owns` | `Certificate` (metadata only) | `cert-manager.io`       | Changes to Certificates with an owner reference pointing to a Memcached CR; only when `CertManagerAvailable` is `true`       |
+| `Owns` | `ServiceMonitor`              | `monitoring.coreos.com` | Changes to ServiceMonitors with an owner reference pointing to a Memcached CR; only when `ServiceMonitorAvailable` is `true` |
 
 ### How `For` Works
 
@@ -168,11 +174,28 @@ reconcile.
 
 ### ServiceMonitor Watch
 
-The `ServiceMonitor` type is intentionally **not** included in `Owns()` in this
-scaffold. The ServiceMonitor CRD (`monitoring.coreos.com`) may not be installed
-on all clusters, and creating an `Owns` watch for a non-existent CRD would
-cause `SetupWithManager` to fail. The ServiceMonitor watch is added in MO-0014
-with conditional CRD detection.
+The Prometheus Operator CRDs are optional. A watch on a kind the API server does
+not serve never syncs, and the manager exits after the cache sync timeout of two
+minutes. `SetupWithManager` therefore looks up the `monitoring.coreos.com/v1`
+ServiceMonitor API once, with `serviceMonitorAvailable(mgr.GetRESTMapper())`,
+before it builds the controller:
+
+| Lookup Result                                     | `ServiceMonitorAvailable` | ServiceMonitor Watch | Log Line                                                                                                          |
+|---------------------------------------------------|---------------------------|----------------------|-------------------------------------------------------------------------------------------------------------------|
+| `monitoring.coreos.com/v1` `ServiceMonitor` found | `true`                    | Added                | `ServiceMonitor API found; reconciling spec.monitoring.serviceMonitor`                                            |
+| No-match error                                    | `false`                   | Not added            | `ServiceMonitor API not found; spec.monitoring.serviceMonitor will not be reconciled until the operator restarts` |
+| Any other error                                   | —                         | —                    | `SetupWithManager` returns `checking for the ServiceMonitor API: <err>`                                           |
+
+```go
+if r.ServiceMonitorAvailable {
+    b = b.Owns(&monitoringv1.ServiceMonitor{})
+}
+```
+
+The lookup runs at startup only, so an operator started before the CRDs were
+installed watches and reconciles no ServiceMonitor until it restarts. See
+[Skip Logic](servicemonitor-reconciliation.md#skip-logic) for what the
+reconcile step does without the API.
 
 ### Conditional Certificate Watch
 
@@ -187,7 +210,7 @@ cert-manager is optional as well, so `SetupWithManager` looks up the
 | Any other error                          | —                      | —                 | `SetupWithManager` returns `checking for the cert-manager Certificate API: <err>`                                        |
 
 ```go
-if available {
+if r.CertManagerAvailable {
     cert := &metav1.PartialObjectMetadata{}
     cert.SetGroupVersionKind(certificateGVK)
     b = b.Owns(cert, builder.OnlyMetadata)
@@ -294,15 +317,16 @@ reconciled in MO-0014) are declared in this scaffold because:
 
 **Event-to-reconcile mapping:**
 
-| Event Source                     | Event Type           | Reconciled Object       |
-|----------------------------------|----------------------|-------------------------|
-| Memcached CR                     | Create/Update/Delete | The Memcached CR itself |
-| Owned StatefulSet                | Create/Update/Delete | The owning Memcached CR |
-| Owned Service                    | Create/Update/Delete | The owning Memcached CR |
-| Owned PDB                        | Create/Update/Delete | The owning Memcached CR |
-| Owned NetworkPolicy              | Create/Update/Delete | The owning Memcached CR |
-| Owned Certificate (when watched) | Create/Update/Delete | The owning Memcached CR |
-| Unowned StatefulSet              | Any                  | (not reconciled)        |
-| Any Deployment                   | Any                  | (not reconciled)        |
+| Event Source                        | Event Type           | Reconciled Object       |
+|-------------------------------------|----------------------|-------------------------|
+| Memcached CR                        | Create/Update/Delete | The Memcached CR itself |
+| Owned StatefulSet                   | Create/Update/Delete | The owning Memcached CR |
+| Owned Service                       | Create/Update/Delete | The owning Memcached CR |
+| Owned PDB                           | Create/Update/Delete | The owning Memcached CR |
+| Owned NetworkPolicy                 | Create/Update/Delete | The owning Memcached CR |
+| Owned Certificate (when watched)    | Create/Update/Delete | The owning Memcached CR |
+| Owned ServiceMonitor (when watched) | Create/Update/Delete | The owning Memcached CR |
+| Unowned StatefulSet                 | Any                  | (not reconciled)        |
+| Any Deployment                      | Any                  | (not reconciled)        |
 
 [owner-ref]: https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/

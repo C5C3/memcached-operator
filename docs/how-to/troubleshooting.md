@@ -240,31 +240,52 @@ The operator only creates a ServiceMonitor when `monitoring.enabled: true` AND `
 kubectl get memcached <name> -n <namespace> -o jsonpath='{.spec.monitoring}' | jq .
 ```
 
+**Check the `Degraded` condition and the events of the instance:**
+
+```bash
+kubectl get memcached <name> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="Degraded")]}' | jq .
+kubectl get events -n <namespace> --field-selector reason=ServiceMonitorNotAvailable
+```
+
+The reason `ServiceMonitorNotAvailable` and a `Warning` event with the same reason mean that the operator did not find the ServiceMonitor API when it started:
+
+```text
+spec.monitoring.serviceMonitor is set, but the monitoring.coreos.com/v1 ServiceMonitor API was not found when the operator started; install the Prometheus Operator CRDs and restart the operator
+```
+
+A more serious problem hides this reason: the condition shows `CertManagerNotAvailable`, `SecretNotFound`, or too few ready replicas first. The event is recorded either way.
+
 **Check whether the ServiceMonitor CRD is installed:**
 
 ```bash
 kubectl get crd servicemonitors.monitoring.coreos.com
 ```
 
-**Check operator logs for errors:**
+**Check whether the operator found the ServiceMonitor API at startup:**
 
 ```bash
 kubectl logs -n memcached-operator-system deployment/memcached-operator-controller-manager -c manager | grep -i servicemonitor
 ```
 
+Without the API it logs `ServiceMonitor API not found; spec.monitoring.serviceMonitor will not be reconciled until the operator restarts`.
+
 ### Cause
 
-The Prometheus Operator CRDs are not installed in the cluster. The operator controller watches `ServiceMonitor` resources and will fail to reconcile them if the CRD does not exist.
+The Prometheus Operator CRDs were not installed when the operator started. The operator looks up the ServiceMonitor API once at startup. When it finds none, it creates no ServiceMonitor and reconciles the other resources of the instance as usual. It does not notice CRDs installed after it started.
 
 ### Fix
 
-Install the Prometheus Operator CRDs. If you use the `kube-prometheus-stack` Helm chart, the CRDs are included automatically. Otherwise, install them manually:
+Install the Prometheus Operator CRDs, then restart the operator. If you use the `kube-prometheus-stack` Helm chart, the CRDs are included automatically. Otherwise, install them manually:
 
 ```bash
 kubectl apply -f https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/main/example/prometheus-operator-crd/monitoring.coreos.com_servicemonitors.yaml
 ```
 
-After the CRD is installed, the operator will create the ServiceMonitor on the next reconciliation cycle.
+```bash
+kubectl rollout restart deployment -n memcached-operator-system --selector=control-plane=controller-manager
+```
+
+After the restart, the operator creates the ServiceMonitor, and the instance reports `Degraded=False` once nothing else degrades it.
 
 ---
 
@@ -943,7 +964,11 @@ logging flag.
 All resources created by the operator carry standard labels. Use them to find all resources for a given instance:
 
 ```bash
-kubectl get all,pdb,networkpolicy,servicemonitor -n <namespace> \
+kubectl get all,pdb,networkpolicy -n <namespace> \
+  -l app.kubernetes.io/name=memcached,app.kubernetes.io/instance=<name>
+
+# Only where the ServiceMonitor CRD is installed
+kubectl get servicemonitor -n <namespace> \
   -l app.kubernetes.io/name=memcached,app.kubernetes.io/instance=<name>
 ```
 

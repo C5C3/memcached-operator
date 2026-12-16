@@ -16,9 +16,11 @@ builder functions, these tests create actual Memcached CRs via the API server
 with webhook validation active, invoke the reconciler, and verify the resulting
 Kubernetes resources.
 
-All integration tests live in a single file
-(`memcached_envtest_integration_test.go`) within the `controller_test` package,
-sharing the envtest bootstrap from `suite_test.go`.
+These tests live in a single file (`memcached_envtest_integration_test.go`)
+within the `controller_test` package, sharing the envtest bootstrap from
+`suite_test.go`. Specs for a cluster without the optional CRDs have an API
+server of their own (see
+[Second Environment Without the Optional CRDs](#second-environment-without-the-optional-crds)).
 
 ---
 
@@ -34,7 +36,7 @@ The test suite configures a real API server with:
   `SetupWithManager` finds the Certificate API and the Certificate specs run
   against the API the end-to-end job installs)
 - **Webhook server** from `config/webhook` (defaulting and validation webhooks
-  are active during all tests)
+  are active for every test that uses `k8sClient`)
 - **Controller manager** started in a background goroutine (enables garbage
   collection via owner references)
 
@@ -45,6 +47,22 @@ suite_test.go variables available to all tests:
 ├── cfg        *rest.Config       — API server config
 └── testEnv    *envtest.Environment
 ```
+
+### Second Environment Without the Optional CRDs
+
+`memcached_optional_crds_test.go` starts its own `envtest.Environment` in an
+`Ordered` container. It installs only `config/crd/bases`, so the API server
+serves neither `ServiceMonitor` nor `Certificate`, and it runs no webhook. The
+specs create their CRs with a client for that server, not with `k8sClient`, and
+a running manager reconciles them, not `reconcileOnce()`.
+
+- The manager runs with `CacheSyncTimeout: 5 * time.Second` instead of the
+  default of two minutes, so a watch that cannot sync stops it within the
+  specs. The last spec checks that the manager is still running.
+- No StatefulSet controller runs there. The specs write one ready replica into
+  the StatefulSet status, which is what `Degraded=False` and `Ready=True` need.
+- The manager stops before the API server. Its open watches would otherwise
+  hold up the shutdown of the API server.
 
 ### Shared Helper Functions
 
@@ -71,6 +89,8 @@ func reconcileOnce(mc *memcachedv1alpha1.Memcached) (ctrl.Result, error) {
     r := &controller.MemcachedReconciler{
         Client: k8sClient,
         Scheme: scheme.Scheme,
+        // The suite installs the ServiceMonitor CRD.
+        ServiceMonitorAvailable: true,
     }
     return r.Reconcile(ctx, ctrl.Request{
         NamespacedName: client.ObjectKeyFromObject(mc),
@@ -80,7 +100,9 @@ func reconcileOnce(mc *memcachedv1alpha1.Memcached) (ctrl.Result, error) {
 
 This creates a fresh reconciler for each call, using the envtest `k8sClient`.
 It does **not** set up watches or event recording — it invokes the `Reconcile`
-method directly with a `ctrl.Request`.
+method directly with a `ctrl.Request`. `SetupWithManager` does not run either, so
+`reconcileOnce` sets `ServiceMonitorAvailable` itself; without it the reconciler
+would touch no ServiceMonitor.
 
 ---
 
@@ -211,7 +233,7 @@ for _, obj := range []client.Object{sts, svc, pdb, sm, np} {
 |-----------------------------------------------|----------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
 | No kubelet in envtest                         | `readyReplicas` always remains `0` in StatefulSet status       | Tests assert `Degraded=True` for non-zero desired replicas; use `replicas=0` to test `Available=True` |
 | Webhook validation is active                  | CR mutations that violate CRD validation will be rejected      | Always start from `validMemcached()` and make incremental changes                                     |
-| Resource names must be unique                 | Shared envtest instance across all tests in the suite          | Always use `uniqueName()` with a descriptive prefix                                                   |
+| Resource names must be unique                 | One envtest instance shared by all tests that use `k8sClient`  | Always use `uniqueName()` with a descriptive prefix                                                   |
 | Reconciler does not delete optional resources | Disabling a feature flag does not remove the resource          | Tests verify the reconciler succeeds (no error) but do not assert NotFound for disabled resources     |
 | GC requires controller manager                | Owner reference cascade only works when the manager is running | `suite_test.go` starts the manager; GC-dependent tests use `Eventually()`                             |
 | Re-fetch before update                        | `k8sClient.Update()` requires current `resourceVersion`        | Always call `k8sClient.Get()` before `k8sClient.Update()`                                             |
@@ -239,7 +261,9 @@ To add a new integration test scenario:
 
 ### 1. Choose the test file
 
-All integration tests go in `internal/controller/memcached_envtest_integration_test.go`.
+Integration tests go in `internal/controller/memcached_envtest_integration_test.go`.
+A spec that needs a cluster without an optional CRD goes in
+`internal/controller/memcached_optional_crds_test.go`.
 
 ### 2. Write the test
 

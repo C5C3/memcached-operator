@@ -165,16 +165,17 @@ Indicates whether a rollout or scaling operation is in progress.
 
 Indicates whether the instance has fewer ready replicas than desired, whether
 referenced Secrets are missing, or whether the CR needs a cert-manager
-Certificate that the operator cannot create.
+Certificate or requests a ServiceMonitor that the operator cannot create.
 
-| Status  | Reason                    | When                                                                                                     |
-|---------|---------------------------|----------------------------------------------------------------------------------------------------------|
-| `True`  | `CertManagerNotAvailable` | `spec.security.tls.issuerRef` is set with TLS enabled, and the operator found no cert-manager at startup |
-| `True`  | `SecretNotFound`          | One or more referenced Secrets are missing                                                               |
-| `True`  | `Degraded`                | `readyReplicas < desired` and `desired > 0`                                                              |
-| `True`  | `Degraded`                | StatefulSet does not exist and `desired > 0`                                                             |
-| `False` | `NotDegraded`             | `readyReplicas == desired` and no missing Secrets                                                        |
-| `False` | `NotDegraded`             | `desired == 0` (intentionally scaled to zero)                                                            |
+| Status  | Reason                       | When                                                                                                                                               |
+|---------|------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| `True`  | `CertManagerNotAvailable`    | `spec.security.tls.issuerRef` is set with TLS enabled, and the operator found no cert-manager at startup                                           |
+| `True`  | `SecretNotFound`             | One or more referenced Secrets are missing                                                                                                         |
+| `True`  | `Degraded`                   | `readyReplicas < desired` and `desired > 0`                                                                                                        |
+| `True`  | `Degraded`                   | StatefulSet does not exist and `desired > 0`                                                                                                       |
+| `True`  | `ServiceMonitorNotAvailable` | `spec.monitoring.serviceMonitor` is set with monitoring enabled, and the operator found no ServiceMonitor API at startup; also when `desired == 0` |
+| `False` | `NotDegraded`                | None of the above and `readyReplicas == desired`                                                                                                   |
+| `False` | `NotDegraded`                | None of the above and `desired == 0` (intentionally scaled to zero)                                                                                |
 
 The reasons are checked in the table's order. `CertManagerNotAvailable` takes
 precedence over `SecretNotFound`: without cert-manager the Secret
@@ -186,10 +187,12 @@ is missing, the Degraded condition is set to `SecretNotFound` regardless of
 replica counts. With `issuerRef`, that includes the time between the creation
 of the Certificate and cert-manager issuing its Secret; the Certificate's own
 status and events say why issuance is pending, and the operator does not copy
-them.
+them. `ServiceMonitorNotAvailable` ranks last: a missing ServiceMonitor causes
+none of the other problems and must not hide them. It does not affect `Ready`.
 
 **Message format**:
 - When cert-manager is missing: `"spec.security.tls.issuerRef is set, but the cert-manager.io/v1 Certificate API was not found when the operator started; install cert-manager and restart the operator"` (the constant `msgCertManagerNotAvailable`)
+- When the ServiceMonitor API is missing: `"spec.monitoring.serviceMonitor is set, but the monitoring.coreos.com/v1 ServiceMonitor API was not found when the operator started; install the Prometheus Operator CRDs and restart the operator"` (the constant `msgServiceMonitorNotAvailable`)
 - When Secrets missing: `"Referenced Secrets not found: <name1>, <name2>"`
 - When StatefulSet is nil: `"Waiting for StatefulSet to be created"`
 - When degraded: `"Only <ready>/<desired> replicas are ready"`
@@ -234,6 +237,10 @@ When `spec.replicas` is `0`, the cluster is intentionally empty:
 | Degraded    | `False` | `NotDegraded`         | Desired state is met      |
 | Ready       | `False` | `MemcachedNotReady`   | No replica to be ready    |
 
+`Degraded` is still `True` when one of the reasons that do not depend on replicas
+applies: `CertManagerNotAvailable`, `SecretNotFound`, or
+`ServiceMonitorNotAvailable`.
+
 `serverList` is absent, because the StatefulSet has `spec.replicas: 0`.
 
 ### Nil StatefulSet
@@ -267,34 +274,37 @@ Defined in `internal/controller/status.go`:
 
 ### Reason Constants
 
-| Constant                                 | Value                       |
-|------------------------------------------|-----------------------------|
-| `ConditionReasonAvailable`               | `"Available"`               |
-| `ConditionReasonUnavailable`             | `"Unavailable"`             |
-| `ConditionReasonProgressing`             | `"Progressing"`             |
-| `ConditionReasonProgressingComplete`     | `"ProgressingComplete"`     |
-| `ConditionReasonDegraded`                | `"Degraded"`                |
-| `ConditionReasonNotDegraded`             | `"NotDegraded"`             |
-| `ConditionReasonSecretNotFound`          | `"SecretNotFound"`          |
-| `ConditionReasonCertManagerNotAvailable` | `"CertManagerNotAvailable"` |
-| `ConditionReasonReady`                   | `"MemcachedReady"`          |
-| `ConditionReasonNotReady`                | `"MemcachedNotReady"`       |
+| Constant                                    | Value                          |
+|---------------------------------------------|--------------------------------|
+| `ConditionReasonAvailable`                  | `"Available"`                  |
+| `ConditionReasonUnavailable`                | `"Unavailable"`                |
+| `ConditionReasonProgressing`                | `"Progressing"`                |
+| `ConditionReasonProgressingComplete`        | `"ProgressingComplete"`        |
+| `ConditionReasonDegraded`                   | `"Degraded"`                   |
+| `ConditionReasonNotDegraded`                | `"NotDegraded"`                |
+| `ConditionReasonSecretNotFound`             | `"SecretNotFound"`             |
+| `ConditionReasonCertManagerNotAvailable`    | `"CertManagerNotAvailable"`    |
+| `ConditionReasonServiceMonitorNotAvailable` | `"ServiceMonitorNotAvailable"` |
+| `ConditionReasonReady`                      | `"MemcachedReady"`             |
+| `ConditionReasonNotReady`                   | `"MemcachedNotReady"`          |
 
 ---
 
 ## Reconciliation Method
 
-`reconcileStatus(ctx, mc *Memcached, missingSecrets []string, certManagerMissing bool)`
+`reconcileStatus(ctx, mc *Memcached, missingSecrets []string, certManagerMissing, serviceMonitorMissing bool)`
 on `MemcachedReconciler` performs the status update. The `missingSecrets`
 parameter is the list of Secret names that could not be fetched during
 StatefulSet reconciliation (returned by `reconcileStatefulSet`).
 `certManagerMissing` reports that the CR needs a cert-manager Certificate the
 operator cannot create (returned by `reconcileCertificate`).
+`serviceMonitorMissing` reports that the CR requests a ServiceMonitor the
+operator cannot create (returned by `reconcileServiceMonitor`).
 
 ```go
-func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcachedv1beta1.Memcached, missingSecrets []string, certManagerMissing bool) (ctrl.Result, error) {
+func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcachedv1beta1.Memcached, missingSecrets []string, certManagerMissing, serviceMonitorMissing bool) (ctrl.Result, error) {
     // 1. Fetch the StatefulSet named statefulSetName(mc.Name) (nil if not found)
-    // 2. Compute conditions from StatefulSet status, missingSecrets, and certManagerMissing
+    // 2. Compute conditions from StatefulSet status, missingSecrets, certManagerMissing, and serviceMonitorMissing
     // 3. Apply conditions via meta.SetStatusCondition
     // 4. Set serverList via buildServerList from the StatefulSet's spec.replicas (nil if not found)
     // 5. Set readyReplicas from StatefulSet (0 if nil)
@@ -314,13 +324,13 @@ func (r *MemcachedReconciler) reconcileStatus(ctx context.Context, mc *memcached
 Status update errors do not affect resource reconciliation. The StatefulSet and
 Service are reconciled before status, so they converge independently.
 
-`computeConditions` and `degradedCondition` take the two inputs on to the
+`computeConditions` and `degradedCondition` take the three inputs on to the
 Degraded condition:
 
 ```go
-func computeConditions(mc *memcachedv1beta1.Memcached, sts *appsv1.StatefulSet, missingSecrets []string, hpaActive, certManagerMissing bool) []metav1.Condition
+func computeConditions(mc *memcachedv1beta1.Memcached, sts *appsv1.StatefulSet, missingSecrets []string, hpaActive, certManagerMissing, serviceMonitorMissing bool) []metav1.Condition
 
-func (rs replicaState) degradedCondition(missingSecrets []string, certManagerMissing bool) metav1.Condition
+func (rs replicaState) degradedCondition(missingSecrets []string, certManagerMissing, serviceMonitorMissing bool) metav1.Condition
 ```
 
 `reconcileStatus` passes `mc.IsAutoscalingEnabled()` as `hpaActive`.
@@ -335,17 +345,21 @@ reconciliation:
 ```go
 func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
     // 1. Fetch Memcached CR
-    // 2. certManagerMissing, err := reconcileCertificate               ← cert-manager Certificate for issuerRef
-    // 3. missingSecrets, err := reconcileStatefulSet                   ← resource convergence + secret resolution
-    // 4. reconcileHPA, reconcileService, ...                           ← resource convergence
-    // 5. reconcileStatus(ctx, mc, missingSecrets, certManagerMissing)  ← status update (last)
+    // 2. certManagerMissing, err := reconcileCertificate         ← cert-manager Certificate for issuerRef
+    // 3. missingSecrets, err := reconcileStatefulSet             ← resource convergence + secret resolution
+    // 4. reconcileHPA, reconcileService, reconcilePDB            ← resource convergence
+    // 5. serviceMonitorMissing, err := reconcileServiceMonitor   ← ServiceMonitor for monitoring.serviceMonitor
+    // 6. reconcileNetworkPolicy                                  ← resource convergence
+    // 7. reconcileStatus(ctx, mc, missingSecrets,
+    //        certManagerMissing, serviceMonitorMissing)          ← status update (last)
 }
 ```
 
 `reconcileStatefulSet` returns the list of missing Secret names alongside the
 error, so they can be forwarded to `reconcileStatus` for the `SecretNotFound`
 condition. `reconcileCertificate` returns `certManagerMissing` alongside the
-error for the `CertManagerNotAvailable` condition.
+error for the `CertManagerNotAvailable` condition, and `reconcileServiceMonitor`
+returns `serviceMonitorMissing` for the `ServiceMonitorNotAvailable` condition.
 
 This ordering ensures:
 - Resources converge even if status update fails on a subsequent requeue.
@@ -379,13 +393,16 @@ This ordering ensures:
   │                             │
   │  2. computeConditions       │
   │     (with missingSecrets,   │
-  │      certManagerMissing)    │
+  │      certManagerMissing,    │
+  │      serviceMonitorMissing) │
   │     ├─ Available            │
   │     ├─ Progressing          │
   │     ├─ Degraded /           │
   │     │  CertManagerNot-      │
   │     │  Available /          │
-  │     │  SecretNotFound       │
+  │     │  SecretNotFound /     │
+  │     │  ServiceMonitorNot-   │
+  │     │  Available            │
   │     └─ Ready                │
   │                             │
   │  3. meta.SetStatusCondition │
