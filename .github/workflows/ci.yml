@@ -427,9 +427,6 @@ jobs:
           kubectl wait --for=condition=Available deployment/cert-manager-webhook \
             -n cert-manager --timeout=120s
 
-      - name: Install ServiceMonitor CRD
-        run: kubectl apply -f config/crd/thirdparty/monitoring.coreos.com_servicemonitors.yaml
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
