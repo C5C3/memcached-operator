@@ -24,6 +24,8 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "CRD management: Helm-managed \\(crds\\.managedByHelm=true\\)"
+      - matchRegexRaw:
+          pattern: "helm uninstall and helm rollback keep the CRD"
       - notMatchRegexRaw:
           pattern: "CRD management: Helm crds/ directory"
 

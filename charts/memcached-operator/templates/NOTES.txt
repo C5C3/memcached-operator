@@ -8,6 +8,7 @@ Check the operator status:
 
 CRD management: Helm-managed (crds.managedByHelm=true)
 The Memcached CRD will be updated on helm upgrade.
+helm uninstall and helm rollback keep the CRD and every Memcached resource.
 {{- else }}
 
 CRD management: Helm crds/ directory (default)
@@ -16,7 +17,8 @@ To update the CRD manually:
 
   kubectl apply -f https://raw.githubusercontent.com/c5c3/memcached-operator/main/config/crd/bases/memcached.c5c3.io_memcacheds.yaml
 
-Or set crds.managedByHelm=true for Helm-managed CRD upgrades.
+Or set crds.managedByHelm=true for Helm-managed CRD upgrades. The existing CRD
+must first be adopted into the release, see the chart README.
 {{- end }}
 
 ServiceAccount: {{ include "memcached-operator.serviceAccountName" . }}
