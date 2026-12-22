@@ -4,16 +4,20 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -1137,5 +1141,218 @@ func TestReconcileNetworkPolicy_UpdatesExistingNetworkPolicy(t *testing.T) {
 	}
 	if gotPorts[1] != 9150 {
 		t.Errorf("port[1] = %d, want 9150", gotPorts[1])
+	}
+}
+
+// --- Reconcile with name conflicts ---
+
+// everyFeatureMemcached returns a Memcached that enables every optional resource except
+// the Certificate.
+func everyFeatureMemcached() *memcachedv1beta1.Memcached {
+	return &memcachedv1beta1.Memcached{
+		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace, UID: testInstanceUID},
+		Spec: memcachedv1beta1.MemcachedSpec{
+			Autoscaling: &memcachedv1beta1.AutoscalingSpec{Enabled: true, MinReplicas: int32Ptr(2), MaxReplicas: 4},
+			HighAvailability: &memcachedv1beta1.HighAvailabilitySpec{
+				PodDisruptionBudget: &memcachedv1beta1.PDBSpec{Enabled: true},
+			},
+			Monitoring: &memcachedv1beta1.MonitoringSpec{Enabled: true, ServiceMonitor: &memcachedv1beta1.ServiceMonitorSpec{}},
+			Security: &memcachedv1beta1.SecuritySpec{
+				NetworkPolicy: &memcachedv1beta1.NetworkPolicySpec{Enabled: true},
+			},
+		},
+	}
+}
+
+// ownedObjects returns one empty object, named like the operator names it for mc, per kind
+// that everyFeatureMemcached asks for.
+func ownedObjects(mc *memcachedv1beta1.Memcached) map[string]client.Object {
+	objectMeta := metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace}
+	return map[string]client.Object{
+		testKindStatefulSet:    &appsv1.StatefulSet{ObjectMeta: objectMeta},
+		testKindHPA:            &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: objectMeta},
+		serviceKind:            &corev1.Service{ObjectMeta: objectMeta},
+		testKindPDB:            &policyv1.PodDisruptionBudget{ObjectMeta: objectMeta},
+		testKindServiceMonitor: &monitoringv1.ServiceMonitor{ObjectMeta: objectMeta},
+		testKindNetworkPolicy:  &networkingv1.NetworkPolicy{ObjectMeta: objectMeta},
+	}
+}
+
+// degradedStatus returns the Degraded condition of the Memcached stored in c.
+func degradedStatus(t *testing.T, c client.Client, mc *memcachedv1beta1.Memcached) metav1.Condition {
+	t.Helper()
+	stored := &memcachedv1beta1.Memcached{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), stored); err != nil {
+		t.Fatalf("failed to get the Memcached: %v", err)
+	}
+	degraded := meta.FindStatusCondition(stored.Status.Conditions, ConditionTypeDegraded)
+	if degraded == nil {
+		t.Fatalf("no Degraded condition in %v", stored.Status.Conditions)
+	}
+	return *degraded
+}
+
+func TestReconcile_NameConflict(t *testing.T) {
+	tests := []struct {
+		name string
+		// foreign lists the kinds that exist without a controller, in reconcile order.
+		foreign []string
+	}{
+		{name: testKindHPA, foreign: []string{testKindHPA}},
+		{name: serviceKind, foreign: []string{serviceKind}},
+		{name: testKindPDB, foreign: []string{testKindPDB}},
+		{name: testKindServiceMonitor, foreign: []string{testKindServiceMonitor}},
+		{name: testKindNetworkPolicy, foreign: []string{testKindNetworkPolicy}},
+		{name: "two kinds", foreign: []string{testKindPDB, testKindNetworkPolicy}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := everyFeatureMemcached()
+			seeded := ownedObjects(mc)
+			objs := []client.Object{mc}
+			for _, kind := range tt.foreign {
+				objs = append(objs, seeded[kind])
+			}
+			c := newReconcileTestClient(objs...)
+
+			before := ownedObjects(mc)
+			for _, kind := range tt.foreign {
+				if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), before[kind]); err != nil {
+					t.Fatalf("failed to get the foreign %s: %v", kind, err)
+				}
+			}
+
+			_, err := newTestReconcilerWithMonitoring(c).Reconcile(context.Background(), reconcileRequest(mc))
+
+			lines := make([]string, 0, len(tt.foreign))
+			names := make([]string, 0, len(tt.foreign))
+			for _, kind := range tt.foreign {
+				lines = append(lines, kind+" default/test-mc exists but is not controlled by Memcached test-mc")
+				names = append(names, kind+" test-mc")
+			}
+			if want := strings.Join(lines, "\n"); err == nil || err.Error() != want {
+				t.Errorf("Reconcile error = %v, want %q", err, want)
+			}
+
+			degraded := degradedStatus(t, c, mc)
+			if degraded.Status != metav1.ConditionTrue || degraded.Reason != ConditionReasonAlreadyExists {
+				t.Errorf("Degraded = %s/%s, want True/%s", degraded.Status, degraded.Reason, ConditionReasonAlreadyExists)
+			}
+			if want := ": " + strings.Join(names, ", ") + "; "; !strings.Contains(degraded.Message, want) {
+				t.Errorf("Degraded message = %q, want it to contain %q", degraded.Message, want)
+			}
+
+			for kind, got := range ownedObjects(mc) {
+				if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), got); err != nil {
+					t.Errorf("failed to get the %s: %v", kind, err)
+					continue
+				}
+				if slices.Contains(tt.foreign, kind) {
+					if !equality.Semantic.DeepEqual(before[kind], got) {
+						t.Errorf("foreign %s changed: %+v", kind, got)
+					}
+				} else if !metav1.IsControlledBy(got, mc) {
+					t.Errorf("%s is not controlled by the Memcached", kind)
+				}
+			}
+		})
+	}
+}
+
+func TestReconcile_StatefulSetConflictSkipsLaterSteps(t *testing.T) {
+	mc := everyFeatureMemcached()
+	c := newReconcileTestClient(mc, ownedObjects(mc)[testKindStatefulSet], legacyDeployment(mc, mc.UID))
+
+	_, err := newTestReconcilerWithMonitoring(c).Reconcile(context.Background(), reconcileRequest(mc))
+
+	if want := "StatefulSet default/test-mc exists but is not controlled by Memcached test-mc"; err == nil || err.Error() != want {
+		t.Errorf("Reconcile error = %v, want %q", err, want)
+	}
+	if got := degradedStatus(t, c, mc).Reason; got != ConditionReasonAlreadyExists {
+		t.Errorf("Degraded reason = %q, want %q", got, ConditionReasonAlreadyExists)
+	}
+	for kind, obj := range ownedObjects(mc) {
+		if kind == testKindStatefulSet {
+			continue
+		}
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), obj); !apierrors.IsNotFound(err) {
+			t.Errorf("expected no %s, got error %v", kind, err)
+		}
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), &appsv1.Deployment{}); err != nil {
+		t.Errorf("expected the legacy Deployment to be kept: %v", err)
+	}
+}
+
+func TestReconcile_ResourceErrorSkipsStatus(t *testing.T) {
+	mc := everyFeatureMemcached()
+	unavailable := apierrors.NewServiceUnavailable("x")
+	c := interceptor.NewClient(newReconcileTestClient(mc), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*policyv1.PodDisruptionBudget); ok {
+				return unavailable
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+
+	_, err := newTestReconcilerWithMonitoring(c).Reconcile(context.Background(), reconcileRequest(mc))
+
+	if !errors.Is(err, unavailable) {
+		t.Errorf("Reconcile error = %v, want one wrapping %v", err, unavailable)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), &networkingv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
+		t.Errorf("expected no NetworkPolicy, got error %v", err)
+	}
+	stored := &memcachedv1beta1.Memcached{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), stored); err != nil {
+		t.Fatalf("failed to get the Memcached: %v", err)
+	}
+	if len(stored.Status.Conditions) != 0 {
+		t.Errorf("expected no status write, got conditions %v", stored.Status.Conditions)
+	}
+}
+
+func TestReconcile_NameConflictWithStatusConflict(t *testing.T) {
+	mc := everyFeatureMemcached()
+	statusWrites := 0
+	c := interceptor.NewClient(newReconcileTestClient(mc, ownedObjects(mc)[testKindPDB]), interceptor.Funcs{
+		SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+			statusWrites++
+			return apierrors.NewConflict(schema.GroupResource{Group: "memcached.c5c3.io", Resource: "memcacheds"}, mc.Name, errors.New("stale"))
+		},
+	})
+
+	result, err := newTestReconcilerWithMonitoring(c).Reconcile(context.Background(), reconcileRequest(mc))
+
+	var conflict *notControlledError
+	if !errors.As(err, &conflict) {
+		t.Errorf("Reconcile error = %v, want a *notControlledError", err)
+	}
+	if !result.IsZero() {
+		t.Errorf("result = %+v, want a zero result", result)
+	}
+	if statusWrites != 1 {
+		t.Errorf("status writes = %d, want 1", statusWrites)
+	}
+}
+
+func TestReconcile_DisabledFeaturesSendNoDelete(t *testing.T) {
+	mc := &memcachedv1beta1.Memcached{
+		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace, UID: testInstanceUID},
+	}
+	var deletes []string
+	c := interceptor.NewClient(newReconcileTestClient(mc), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			deletes = append(deletes, fmt.Sprintf("%T", obj))
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+
+	if _, err := newTestReconcilerWithMonitoring(c).Reconcile(context.Background(), reconcileRequest(mc)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(deletes) != 0 {
+		t.Errorf("expected no Delete call, got %v", deletes)
 	}
 }

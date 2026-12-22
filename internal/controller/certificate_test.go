@@ -643,3 +643,26 @@ func TestReconcile_CertificateCreateError_LeavesStatefulSetUntouched(t *testing.
 		t.Errorf("expected no StatefulSet, got %d", len(stsList.Items))
 	}
 }
+
+func TestReconcile_CertificateConflictSkipsStatefulSet(t *testing.T) {
+	mc := certificateMemcached(&memcachedv1beta1.TLSIssuerRef{Name: testIssuerName})
+	c := newReconcileTestClient(mc, newCertificate(mc))
+	r := newTestReconcilerWithMonitoring(c)
+	r.CertManagerAvailable = true
+
+	_, err := r.Reconcile(context.Background(), reconcileRequest(mc))
+	if want := "Certificate default/cache-tls exists but is not controlled by Memcached cache"; err == nil || err.Error() != want {
+		t.Errorf("Reconcile error = %v, want %q", err, want)
+	}
+
+	stsList := &appsv1.StatefulSetList{}
+	if err := c.List(context.Background(), stsList); err != nil {
+		t.Fatalf("failed to list StatefulSets: %v", err)
+	}
+	if len(stsList.Items) != 0 {
+		t.Errorf("expected no StatefulSet, got %d", len(stsList.Items))
+	}
+	if got := degradedStatus(t, c, mc).Reason; got != ConditionReasonAlreadyExists {
+		t.Errorf("Degraded reason = %q, want %q", got, ConditionReasonAlreadyExists)
+	}
+}

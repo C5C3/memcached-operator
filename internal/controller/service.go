@@ -8,6 +8,10 @@ import (
 	memcachedv1beta1 "github.com/c5c3/memcached-operator/api/v1beta1"
 )
 
+// serviceKind is the resource kind of the headless Service, which reconcileResource logs,
+// wraps errors with, and records in its metric.
+const serviceKind = "Service"
+
 // constructService sets the desired state of the headless Service based on the Memcached CR spec.
 // It mutates svc in-place and is designed to be called from within controllerutil.CreateOrUpdate.
 func constructService(mc *memcachedv1beta1.Memcached, svc *corev1.Service) {

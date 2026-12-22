@@ -112,7 +112,7 @@ func (r *MemcachedReconciler) reconcileResource(
 // object, because the recorder merges events that differ only in their note.
 func (r *MemcachedReconciler) refuseAdoption(mc *memcachedv1beta1.Memcached, obj client.Object, resourceKind string) error {
 	if r.Recorder != nil {
-		r.Recorder.Eventf(mc, obj, corev1.EventTypeWarning, "AlreadyExists", "Reconcile",
+		r.Recorder.Eventf(mc, obj, corev1.EventTypeWarning, ConditionReasonAlreadyExists, "Reconcile",
 			"%s %s exists and is not controlled by this Memcached; not adopting it", resourceKind, obj.GetName())
 	}
 	return &notControlledError{kind: resourceKind, namespace: obj.GetNamespace(), name: obj.GetName(), memcached: mc.Name}
