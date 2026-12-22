@@ -1,0 +1,23 @@
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: test-name-conflict
+  ownerReferences:
+    - apiVersion: memcached.c5c3.io/v1beta1
+      kind: Memcached
+      name: test-name-conflict
+      controller: true
+      blockOwnerDeletion: true
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: memcached
+      app.kubernetes.io/instance: test-name-conflict
+      app.kubernetes.io/managed-by: memcached-operator
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 11211

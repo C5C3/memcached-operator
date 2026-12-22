@@ -1,0 +1,21 @@
+---
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: test-name-conflict
+status:
+  readyReplicas: 1
+  conditions:
+    - type: Available
+      status: "True"
+      reason: Available
+    - type: Progressing
+      status: "False"
+      reason: ProgressingComplete
+    - type: Degraded
+      status: "True"
+      reason: AlreadyExists
+      message: "Objects this Memcached needs exist but are not controlled by it: NetworkPolicy test-name-conflict; delete or rename them"
+    - type: Ready
+      status: "True"
+      reason: MemcachedReady

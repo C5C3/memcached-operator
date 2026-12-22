@@ -1,0 +1,62 @@
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: name-conflict
+spec:
+  description: >
+    Verify that the operator leaves a NetworkPolicy alone that it does not
+    control and that is named like a Memcached CR, both while
+    networkPolicy is disabled and after it is enabled, that the CR then
+    reports Degraded=True with reason AlreadyExists while Ready stays
+    True, and that the operator creates its own NetworkPolicy and clears
+    the condition once the foreign one is deleted.
+  timeouts:
+    apply: 30s
+    assert: 120s
+    delete: 30s
+    exec: 30s
+  steps:
+    - name: create-foreign-networkpolicy
+      try:
+        - apply:
+            file: 00-networkpolicy.yaml
+    - name: create-memcached-cr
+      try:
+        - apply:
+            file: 01-memcached.yaml
+    - name: assert-status-ready
+      try:
+        - assert:
+            file: 02-assert-status.yaml
+    - name: assert-foreign-networkpolicy-kept
+      try:
+        - assert:
+            file: 02-assert-foreign-networkpolicy.yaml
+    - name: enable-networkpolicy
+      try:
+        - patch:
+            file: 03-patch-enable-networkpolicy.yaml
+    - name: assert-status-conflict
+      try:
+        - assert:
+            file: 04-assert-status-conflict.yaml
+    - name: assert-foreign-networkpolicy-not-adopted
+      try:
+        - assert:
+            file: 02-assert-foreign-networkpolicy.yaml
+    # kubectl waits for the UID it deleted. A Chainsaw delete waits for the name, which the
+    # operator can take before Chainsaw looks.
+    - name: delete-foreign-networkpolicy
+      try:
+        - script:
+            content: |
+              kubectl -n "$NAMESPACE" delete networkpolicy test-name-conflict
+    - name: assert-networkpolicy-created
+      try:
+        - assert:
+            file: 05-assert-networkpolicy.yaml
+    - name: assert-status-recovered
+      try:
+        - assert:
+            file: 02-assert-status.yaml

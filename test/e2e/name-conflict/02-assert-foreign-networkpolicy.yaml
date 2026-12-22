@@ -1,0 +1,10 @@
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: test-name-conflict
+  (length(ownerReferences || `[]`) == `0`): true
+spec:
+  podSelector:
+    matchLabels:
+      app: unrelated
