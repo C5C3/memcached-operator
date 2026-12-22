@@ -135,6 +135,7 @@ var _ = Describe("Manager behind the production cache options", Ordered, func() 
 		mgr         ctrl.Manager
 		stopManager context.CancelFunc
 		plain       *memcachedv1beta1.Memcached
+		conflicting *memcachedv1beta1.Memcached
 		saslSecret  *corev1.Secret
 	)
 
@@ -281,16 +282,17 @@ var _ = Describe("Manager behind the production cache options", Ordered, func() 
 		foreign := portService(name, ns, nil)
 		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
 
-		mc := validMemcached(name)
-		mc.Namespace = ns
-		Expect(k8sClient.Create(ctx, mc)).To(Succeed())
+		conflicting = validMemcached(name)
+		conflicting.Namespace = ns
+		Expect(k8sClient.Create(ctx, conflicting)).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			var list eventsv1.EventList
 			g.Expect(k8sClient.List(ctx, &list, client.InNamespace(ns))).To(Succeed())
 			g.Expect(list.Items).To(ContainElement(SatisfyAll(
 				HaveField("Regarding.Kind", "Memcached"),
-				HaveField("Regarding.Name", mc.Name),
+				HaveField("Regarding.Name", conflicting.Name),
+				HaveField("Related", HaveValue(SatisfyAll(HaveField("Kind", "Service"), HaveField("Name", name)))),
 				HaveField("Reason", "AlreadyExists"),
 				HaveField("Type", corev1.EventTypeWarning),
 			)))
@@ -302,6 +304,48 @@ var _ = Describe("Manager behind the production cache options", Ordered, func() 
 			g.Expect(svc.OwnerReferences).To(BeEmpty())
 			g.Expect(svc.Labels).NotTo(HaveKey(testLabelKeyAppManagedBy))
 		}, 2*time.Second, interval).Should(Succeed())
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(conflicting), conflicting)).To(Succeed())
+		Expect(findCondition(conflicting.Status.Conditions, controller.ConditionTypeDegraded)).To(HaveValue(SatisfyAll(
+			HaveField("Status", metav1.ConditionTrue),
+			HaveField("Reason", controller.ConditionReasonAlreadyExists),
+			HaveField("Message", ContainSubstring(": Service "+name+"; ")),
+		)))
+
+		// envtest runs no StatefulSet controller. Without ready replicas, Ready would be False anyway.
+		sts := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(conflicting), sts)).To(Succeed())
+		sts.Status.ObservedGeneration = sts.Generation
+		sts.Status.Replicas, sts.Status.ReadyReplicas, sts.Status.UpdatedReplicas = 1, 1, 1
+		Expect(k8sClient.Status().Update(ctx, sts)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(conflicting), conflicting)).To(Succeed())
+			g.Expect(findCondition(conflicting.Status.Conditions, controller.ConditionTypeReady)).To(HaveValue(SatisfyAll(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Message", "Service is not controlled by this Memcached"),
+			)))
+		}, timeout, interval).Should(Succeed())
+		Expect(conflicting.Status.ServerList).To(BeEmpty())
+		Expect(gatherMetricValue("memcached_operator_reconcile_total", map[string]string{
+			testMetricLabelName:      name,
+			testMetricLabelNamespace: ns,
+			testMetricLabelResult:    "error",
+		})).To(BeNumerically(">=", 1))
+	})
+
+	It("creates its own Service and clears the conflict once the foreign Service is deleted", func() {
+		Expect(k8sClient.Delete(ctx, portService(conflicting.Name, ns, nil))).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			svc := &corev1.Service{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(conflicting), svc)).To(Succeed())
+			g.Expect(metav1.IsControlledBy(svc, conflicting)).To(BeTrue())
+
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(conflicting), conflicting)).To(Succeed())
+			g.Expect(findCondition(conflicting.Status.Conditions, controller.ConditionTypeDegraded)).To(
+				HaveValue(HaveField("Reason", Not(Equal(controller.ConditionReasonAlreadyExists)))))
+			g.Expect(conflicting.Status.ServerList).To(HaveLen(1))
+		}, timeout, interval).Should(Succeed())
 	})
 
 	It("keeps same-named objects of disabled features that it does not control and sends no DELETE for them", func() {

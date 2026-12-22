@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -153,7 +154,7 @@ func TestComputeConditions(t *testing.T) {
 				},
 			}
 
-			conditions := computeConditions(mc, tt.sts, nil, false, false, false)
+			conditions := computeConditions(mc, tt.sts, false, reconcileFindings{})
 
 			assertCondition(t, conditions, ConditionTypeAvailable, tt.wantAvailable, tt.availReason)
 			assertCondition(t, conditions, ConditionTypeProgressing, tt.wantProgress, tt.progressReason)
@@ -170,7 +171,7 @@ func TestComputeConditions_ReturnsFourConditions(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(1, 1, 1), nil, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(1, 1, 1), false, reconcileFindings{})
 
 	if len(conditions) != 4 {
 		t.Fatalf("expected 4 conditions, got %d", len(conditions))
@@ -194,7 +195,7 @@ func TestComputeConditions_MessagesAreNonEmpty(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(1, 2, 3), nil, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(1, 2, 3), false, reconcileFindings{})
 
 	for _, c := range conditions {
 		if c.Message == "" {
@@ -213,7 +214,7 @@ func TestComputeConditions_ObservedGeneration(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(2, 3, 3), nil, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(2, 3, 3), false, reconcileFindings{})
 
 	for _, c := range conditions {
 		if c.ObservedGeneration != 5 {
@@ -232,7 +233,7 @@ func TestComputeConditions_ObservedGeneration_NilStatefulSet(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, nil, nil, false, false, false)
+	conditions := computeConditions(mc, nil, false, reconcileFindings{})
 
 	for _, c := range conditions {
 		if c.ObservedGeneration != 3 {
@@ -259,7 +260,7 @@ func TestComputeConditions_SecretNotFound_SingleMissing(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testSASLSecretName}, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), false, reconcileFindings{missingSecrets: []string{testSASLSecretName}})
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonSecretNotFound)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -273,7 +274,7 @@ func TestComputeConditions_SecretNotFound_MultipleMissing(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testSASLSecretName, testTLSSecretName}, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), false, reconcileFindings{missingSecrets: []string{testSASLSecretName, testTLSSecretName}})
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonSecretNotFound)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -289,7 +290,7 @@ func TestComputeConditions_SecretNotFound_PrecedenceOverReplica(t *testing.T) {
 	}
 
 	// All replicas ready, but missing secrets should still trigger Degraded=True with SecretNotFound.
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{testReferencedSecretName}, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), false, reconcileFindings{missingSecrets: []string{testReferencedSecretName}})
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonSecretNotFound)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -302,7 +303,7 @@ func TestComputeConditions_CertManagerNotAvailable_PrecedenceOverSecretNotFound(
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(1, 3, 3), []string{testTLSSecretName}, false, true, false)
+	conditions := computeConditions(mc, stsWithStatus(1, 3, 3), false, reconcileFindings{missingSecrets: []string{testTLSSecretName}, certManagerMissing: true})
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonCertManagerNotAvailable)
 	degraded := meta.FindStatusCondition(conditions, ConditionTypeDegraded)
@@ -323,7 +324,7 @@ func TestComputeConditions_ServiceMonitorNotAvailable(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false, true)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), false, reconcileFindings{serviceMonitorMissing: true})
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonServiceMonitorNotAvailable)
 	degraded := meta.FindStatusCondition(conditions, ConditionTypeDegraded)
@@ -333,7 +334,7 @@ func TestComputeConditions_ServiceMonitorNotAvailable(t *testing.T) {
 		t.Errorf("Degraded message = %q, want %q", degraded.Message, want)
 	}
 	// The other conditions are those of an instance without a missing ServiceMonitor.
-	without := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false, false)
+	without := computeConditions(mc, stsWithStatus(3, 3, 3), false, reconcileFindings{})
 	for _, condType := range []string{ConditionTypeAvailable, ConditionTypeProgressing, ConditionTypeReady} {
 		got, want := meta.FindStatusCondition(conditions, condType), meta.FindStatusCondition(without, condType)
 		if got.Status != want.Status || got.Reason != want.Reason || got.Message != want.Message {
@@ -372,7 +373,7 @@ func TestComputeConditions_ServiceMonitorNotAvailable_Rank(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			conditions := computeConditions(mc, tt.sts, tt.missingSecrets, false, tt.certManagerMissing, true)
+			conditions := computeConditions(mc, tt.sts, false, reconcileFindings{missingSecrets: tt.missingSecrets, certManagerMissing: tt.certManagerMissing, serviceMonitorMissing: true})
 
 			assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, tt.wantReason)
 		})
@@ -386,9 +387,130 @@ func TestComputeConditions_ServiceMonitorNotAvailable_ZeroReplicas(t *testing.T)
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(0, 0, 0), nil, false, false, true)
+	conditions := computeConditions(mc, stsWithStatus(0, 0, 0), false, reconcileFindings{serviceMonitorMissing: true})
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonServiceMonitorNotAvailable)
+}
+
+// nameConflict returns the conflict of an object of the given kind named like the Memcached "my-cache".
+func nameConflict(kind string) *notControlledError {
+	return &notControlledError{kind: kind, namespace: testDefaultNamespace, name: testInstanceNameMyCache, memcached: testInstanceNameMyCache}
+}
+
+func TestComputeConditions_NameConflict(t *testing.T) {
+	tests := []struct {
+		name     string
+		replicas int32
+		sts      *appsv1.StatefulSet
+		findings reconcileFindings
+	}{
+		{name: "nothing else degrades the instance", replicas: 3, sts: stsWithStatus(3, 3, 3)},
+		{
+			name: "Secrets missing", replicas: 3, sts: stsWithStatus(3, 3, 3),
+			findings: reconcileFindings{missingSecrets: []string{testTLSSecretName}},
+		},
+		{
+			name: "cert-manager missing", replicas: 3, sts: stsWithStatus(3, 3, 3),
+			findings: reconcileFindings{certManagerMissing: true},
+		},
+		{
+			name: "ServiceMonitor API missing", replicas: 3, sts: stsWithStatus(3, 3, 3),
+			findings: reconcileFindings{serviceMonitorMissing: true},
+		},
+		{name: "1 of 3 replicas ready", replicas: 3, sts: stsWithStatus(1, 3, 3)},
+		{name: "zero desired replicas", replicas: 0, sts: stsWithStatus(0, 0, 0)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := &memcachedv1beta1.Memcached{Spec: memcachedv1beta1.MemcachedSpec{Replicas: &tt.replicas}}
+			tt.findings.conflicts = []*notControlledError{nameConflict(testKindPDB), nameConflict(testKindNetworkPolicy)}
+
+			conditions := computeConditions(mc, tt.sts, false, tt.findings)
+
+			assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionTrue, ConditionReasonAlreadyExists)
+			want := "Objects this Memcached needs exist but are not controlled by it: " +
+				"PodDisruptionBudget my-cache, NetworkPolicy my-cache; delete or rename them"
+			if got := meta.FindStatusCondition(conditions, ConditionTypeDegraded).Message; got != want {
+				t.Errorf("Degraded message = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestComputeConditions_ConflictBlocksReady(t *testing.T) {
+	tests := []struct {
+		name        string
+		kind        string
+		sts         *appsv1.StatefulSet
+		wantStatus  metav1.ConditionStatus
+		wantReason  string
+		wantMessage string
+	}{
+		{
+			name: "Service at 3/3", kind: serviceKind, sts: stsWithStatus(3, 3, 3),
+			wantStatus: metav1.ConditionFalse, wantReason: ConditionReasonNotReady, wantMessage: "Service is not controlled by this Memcached",
+		},
+		{
+			name: "Service at 1/3", kind: serviceKind, sts: stsWithStatus(1, 3, 3),
+			wantStatus: metav1.ConditionFalse, wantReason: ConditionReasonNotReady, wantMessage: "1/3 replicas are ready",
+		},
+		{
+			// The StatefulSet step was skipped, so 3/3 describes the pods of an older generation.
+			name: "Certificate at 3/3", kind: certificateKind, sts: stsWithStatus(3, 3, 3),
+			wantStatus: metav1.ConditionFalse, wantReason: ConditionReasonNotReady, wantMessage: "Certificate is not controlled by this Memcached",
+		},
+		{
+			name: "PodDisruptionBudget at 3/3", kind: testKindPDB, sts: stsWithStatus(3, 3, 3),
+			wantStatus: metav1.ConditionTrue, wantReason: ConditionReasonReady, wantMessage: "All 3 replicas are ready",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := &memcachedv1beta1.Memcached{
+				ObjectMeta: metav1.ObjectMeta{Generation: 2},
+				Spec:       memcachedv1beta1.MemcachedSpec{Replicas: int32Ptr(3)},
+			}
+
+			conditions := computeConditions(mc, tt.sts, false, reconcileFindings{conflicts: []*notControlledError{nameConflict(tt.kind)}})
+
+			assertCondition(t, conditions, ConditionTypeReady, tt.wantStatus, tt.wantReason)
+			ready := meta.FindStatusCondition(conditions, ConditionTypeReady)
+			if ready.Message != tt.wantMessage {
+				t.Errorf("Ready message = %q, want %q", ready.Message, tt.wantMessage)
+			}
+			if ready.ObservedGeneration != 2 {
+				t.Errorf("Ready observedGeneration = %d, want 2", ready.ObservedGeneration)
+			}
+		})
+	}
+}
+
+func TestReconcileFindings_RecordConflict(t *testing.T) {
+	var findings reconcileFindings
+	if err := findings.recordConflict(nil); err != nil {
+		t.Errorf("recordConflict(nil) = %v, want nil", err)
+	}
+	other := apierrors.NewServiceUnavailable("x")
+	if err := findings.recordConflict(other); err == nil || err.Error() != other.Error() {
+		t.Errorf("recordConflict returned %v, want the error unchanged", err)
+	}
+	if len(findings.conflicts) != 0 {
+		t.Fatalf("conflicts = %v, want none", findings.conflicts)
+	}
+	if err := findings.conflictError(); err != nil {
+		t.Errorf("conflictError() = %v, want nil", err)
+	}
+
+	for _, kind := range []string{testKindPDB, testKindNetworkPolicy} {
+		if err := findings.recordConflict(fmt.Errorf("reconciling %s: %w", kind, nameConflict(kind))); err != nil {
+			t.Errorf("recordConflict for %s = %v, want nil", kind, err)
+		}
+	}
+	want := "PodDisruptionBudget default/my-cache exists but is not controlled by Memcached my-cache\n" +
+		"NetworkPolicy default/my-cache exists but is not controlled by Memcached my-cache"
+	if err := findings.conflictError(); err == nil || err.Error() != want {
+		t.Errorf("conflictError() = %v, want %q", err, want)
+	}
 }
 
 func TestComputeConditions_NoMissingSecrets_NilSlice(t *testing.T) {
@@ -398,7 +520,7 @@ func TestComputeConditions_NoMissingSecrets_NilSlice(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), false, reconcileFindings{})
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionFalse, ConditionReasonNotDegraded)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -411,7 +533,7 @@ func TestComputeConditions_NoMissingSecrets_EmptySlice(t *testing.T) {
 		},
 	}
 
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), []string{}, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), false, reconcileFindings{missingSecrets: []string{}})
 
 	assertCondition(t, conditions, ConditionTypeDegraded, metav1.ConditionFalse, ConditionReasonNotDegraded)
 	assertCondition(t, conditions, ConditionTypeReady, metav1.ConditionTrue, ConditionReasonReady)
@@ -425,7 +547,7 @@ func TestComputeConditions_HPAActive_UsesStatefulSetReplicas(t *testing.T) {
 	}
 
 	// StatefulSet has 5 total replicas (HPA-managed), all ready and updated.
-	conditions := computeConditions(mc, stsWithStatus(5, 5, 5), nil, true, false, false)
+	conditions := computeConditions(mc, stsWithStatus(5, 5, 5), true, reconcileFindings{})
 
 	// When HPA is active, desired=5 (from sts.Status.Replicas), not 2 (from spec).
 	assertCondition(t, conditions, ConditionTypeAvailable, metav1.ConditionTrue, ConditionReasonAvailable)
@@ -443,7 +565,7 @@ func TestComputeConditions_HPAActive_PartiallyReady(t *testing.T) {
 	}
 
 	// HPA scaled to 5, only 3 ready.
-	conditions := computeConditions(mc, stsWithStatus(3, 5, 5), nil, true, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 5, 5), true, reconcileFindings{})
 
 	assertCondition(t, conditions, ConditionTypeAvailable, metav1.ConditionTrue, ConditionReasonAvailable)
 	assertCondition(t, conditions, ConditionTypeProgressing, metav1.ConditionFalse, ConditionReasonProgressingComplete)
@@ -460,7 +582,7 @@ func TestComputeConditions_HPAActive_NilStatefulSet(t *testing.T) {
 	}
 
 	// HPA active but StatefulSet not yet created: falls back to spec replicas.
-	conditions := computeConditions(mc, nil, nil, true, false, false)
+	conditions := computeConditions(mc, nil, true, reconcileFindings{})
 
 	assertCondition(t, conditions, ConditionTypeAvailable, metav1.ConditionFalse, ConditionReasonUnavailable)
 	assertCondition(t, conditions, ConditionTypeProgressing, metav1.ConditionTrue, ConditionReasonProgressing)
@@ -476,7 +598,7 @@ func TestComputeConditions_HPAInactive_IgnoresStatefulSetTotal(t *testing.T) {
 	}
 
 	// HPA inactive, spec says 3, sts has 3 ready.
-	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), nil, false, false, false)
+	conditions := computeConditions(mc, stsWithStatus(3, 3, 3), false, reconcileFindings{})
 
 	assertCondition(t, conditions, ConditionTypeAvailable, metav1.ConditionTrue, ConditionReasonAvailable)
 	assertCondition(t, conditions, ConditionTypeProgressing, metav1.ConditionFalse, ConditionReasonProgressingComplete)
@@ -576,15 +698,15 @@ func statusTestStatefulSet(name string, replicas *int32, ready int32) *appsv1.St
 	}
 }
 
-// runReconcileStatus calls reconcileStatus for the Memcached stored in c, fails the test unless
+// runReconcileStatus calls reconcileStatus with findings for the Memcached stored in c, fails the test unless
 // it returns a zero result and no error, and returns the Memcached as stored after the status update.
-func runReconcileStatus(t *testing.T, c client.Client, key client.ObjectKey) *memcachedv1beta1.Memcached {
+func runReconcileStatus(t *testing.T, c client.Client, key client.ObjectKey, findings reconcileFindings) *memcachedv1beta1.Memcached {
 	t.Helper()
 	mc := &memcachedv1beta1.Memcached{}
 	if err := c.Get(context.Background(), key, mc); err != nil {
 		t.Fatalf("failed to get Memcached: %v", err)
 	}
-	result, err := newTestReconciler(c).reconcileStatus(context.Background(), mc, nil, false, false)
+	result, err := newTestReconciler(c).reconcileStatus(context.Background(), mc, findings)
 	if err != nil {
 		t.Fatalf("reconcileStatus: unexpected error: %v", err)
 	}
@@ -603,9 +725,9 @@ func TestReconcileStatus_ServerListIgnoresReadiness(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameCache, Namespace: "ns", UID: testStatusInstanceUID},
 		Spec:       memcachedv1beta1.MemcachedSpec{Replicas: int32Ptr(3)},
 	}
-	c := newStatusTestClient(mc, statusTestStatefulSet("cache", int32Ptr(3), 0))
+	c := newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet("cache", int32Ptr(3), 0)))
 
-	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc))
+	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc), reconcileFindings{})
 
 	want := []string{
 		testFirstServerListEntry,
@@ -635,9 +757,9 @@ func TestReconcileStatus_ZeroReplicasClearsServerList(t *testing.T) {
 			ServerList: []string{testFirstServerListEntry},
 		},
 	}
-	c := newStatusTestClient(mc, statusTestStatefulSet("cache", int32Ptr(0), 0))
+	c := newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet("cache", int32Ptr(0), 0)))
 
-	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc))
+	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc), reconcileFindings{})
 
 	if got.Status.ServerList != nil {
 		t.Errorf("serverList = %v, want nil", got.Status.ServerList)
@@ -662,9 +784,9 @@ func TestReconcileStatus_NilReplicasYieldsOneEntry(t *testing.T) {
 		Spec:       memcachedv1beta1.MemcachedSpec{Replicas: int32Ptr(3)},
 	}
 	// The fake client does not default spec.replicas, so it stays nil.
-	c := newStatusTestClient(mc, statusTestStatefulSet("cache", nil, 0))
+	c := newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet("cache", nil, 0)))
 
-	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc))
+	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc), reconcileFindings{})
 
 	want := []string{testFirstServerListEntry}
 	if !reflect.DeepEqual(got.Status.ServerList, want) {
@@ -679,9 +801,9 @@ func TestReconcileStatus_LongNameUsesStatefulSetNameAsHost(t *testing.T) {
 		Spec:       memcachedv1beta1.MemcachedSpec{Replicas: int32Ptr(2)},
 	}
 	stsName := statefulSetName(name)
-	c := newStatusTestClient(mc, statusTestStatefulSet(stsName, int32Ptr(2), 0))
+	c := newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet(stsName, int32Ptr(2), 0)))
 
-	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc))
+	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc), reconcileFindings{})
 
 	want := []string{
 		stsName + "-0." + name + ".ns.svc:11211",
@@ -703,7 +825,7 @@ func TestReconcileStatus_NoStatefulSet(t *testing.T) {
 	}
 	c := newStatusTestClient(mc)
 
-	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc))
+	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc), reconcileFindings{})
 
 	if got.Status.ServerList != nil {
 		t.Errorf("serverList = %v, want nil", got.Status.ServerList)
@@ -720,6 +842,42 @@ func TestReconcileStatus_NoStatefulSet(t *testing.T) {
 	}
 }
 
+func TestReconcileStatus_IgnoresUncontrolledStatefulSet(t *testing.T) {
+	mc := statusWriteTestMemcached()
+	c := newStatusTestClient(mc, statusTestStatefulSet("cache", int32Ptr(3), 3))
+
+	got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc), reconcileFindings{})
+
+	if got.Status.ReadyReplicas != 0 {
+		t.Errorf("readyReplicas = %d, want 0", got.Status.ReadyReplicas)
+	}
+	if got.Status.ServerList != nil {
+		t.Errorf("serverList = %v, want nil", got.Status.ServerList)
+	}
+	assertCondition(t, got.Status.Conditions, ConditionTypeAvailable, metav1.ConditionFalse, ConditionReasonUnavailable)
+}
+
+func TestReconcileStatus_ServiceConflictClearsServerList(t *testing.T) {
+	for _, stored := range [][]string{nil, {testFirstServerListEntry}} {
+		t.Run(fmt.Sprintf("%d entries stored before", len(stored)), func(t *testing.T) {
+			mc := statusWriteTestMemcached()
+			mc.Status.ServerList = stored
+			c := newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet("cache", int32Ptr(3), 3)))
+
+			got := runReconcileStatus(t, c, client.ObjectKeyFromObject(mc), reconcileFindings{
+				conflicts: []*notControlledError{nameConflict(serviceKind)},
+			})
+
+			if got.Status.ServerList != nil {
+				t.Errorf("serverList = %v, want nil", got.Status.ServerList)
+			}
+			if got.Status.ReadyReplicas != 3 {
+				t.Errorf("readyReplicas = %d, want 3", got.Status.ReadyReplicas)
+			}
+		})
+	}
+}
+
 func TestReconcileStatus_StatefulSetGetError(t *testing.T) {
 	mc := &memcachedv1beta1.Memcached{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameCache, Namespace: "ns", UID: testStatusInstanceUID},
@@ -727,7 +885,7 @@ func TestReconcileStatus_StatefulSetGetError(t *testing.T) {
 	}
 	injected := errors.New("injected get error")
 	var statusUpdates int
-	c := interceptor.NewClient(newStatusTestClient(mc, statusTestStatefulSet("cache", int32Ptr(3), 3)), interceptor.Funcs{
+	c := interceptor.NewClient(newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet("cache", int32Ptr(3), 3))), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if _, ok := obj.(*appsv1.StatefulSet); ok {
 				return injected
@@ -744,7 +902,7 @@ func TestReconcileStatus_StatefulSetGetError(t *testing.T) {
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(mc), stored); err != nil {
 		t.Fatalf("failed to get Memcached: %v", err)
 	}
-	result, err := newTestReconciler(c).reconcileStatus(context.Background(), stored, nil, false, false)
+	result, err := newTestReconciler(c).reconcileStatus(context.Background(), stored, reconcileFindings{})
 	if err == nil {
 		t.Fatal("expected an error, got nil")
 	}
@@ -767,11 +925,11 @@ func TestReconcileStatus_ServerListStableAcrossReconciles(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameCache, Namespace: "ns", UID: testStatusInstanceUID},
 		Spec:       memcachedv1beta1.MemcachedSpec{Replicas: int32Ptr(3)},
 	}
-	c := newStatusTestClient(mc, statusTestStatefulSet("cache", int32Ptr(3), 1))
+	c := newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet("cache", int32Ptr(3), 1)))
 	key := client.ObjectKeyFromObject(mc)
 
-	first := runReconcileStatus(t, c, key)
-	second := runReconcileStatus(t, c, key)
+	first := runReconcileStatus(t, c, key, reconcileFindings{})
+	second := runReconcileStatus(t, c, key, reconcileFindings{})
 
 	if len(first.Status.ServerList) != 3 {
 		t.Fatalf("serverList = %v, want 3 entries", first.Status.ServerList)
@@ -795,8 +953,9 @@ func statusWriteTestMemcached() *memcachedv1beta1.Memcached {
 
 // newFailingStatusWriteClient returns a client that serves mc and a StatefulSet "cache" with three
 // ready replicas, fails every status write with updateErr, and counts the writes in *writes.
-func newFailingStatusWriteClient(mc *memcachedv1beta1.Memcached, updateErr error, writes *int) client.WithWatch {
-	return interceptor.NewClient(newStatusTestClient(mc, statusTestStatefulSet("cache", int32Ptr(3), 3)), interceptor.Funcs{
+func newFailingStatusWriteClient(t *testing.T, mc *memcachedv1beta1.Memcached, updateErr error, writes *int) client.WithWatch {
+	t.Helper()
+	return interceptor.NewClient(newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet("cache", int32Ptr(3), 3))), interceptor.Funcs{
 		SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ ...client.SubResourceUpdateOption) error {
 			*writes++
 			return updateErr
@@ -832,7 +991,7 @@ func TestReconcileStatus_ConflictRequeuesWithoutError(t *testing.T) {
 	mc := statusWriteTestMemcached()
 	conflict := apierrors.NewConflict(schema.GroupResource{Group: "memcached.c5c3.io", Resource: "memcacheds"}, "cache", errors.New("the object has been modified"))
 	var statusUpdates int
-	c := newFailingStatusWriteClient(mc, conflict, &statusUpdates)
+	c := newFailingStatusWriteClient(t, mc, conflict, &statusUpdates)
 	var buf bytes.Buffer
 	ctx := log.IntoContext(context.Background(), zap.New(zap.WriteTo(&buf)))
 
@@ -840,7 +999,7 @@ func TestReconcileStatus_ConflictRequeuesWithoutError(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(mc), stored); err != nil {
 		t.Fatalf("failed to get Memcached: %v", err)
 	}
-	result, err := newTestReconciler(c).reconcileStatus(ctx, stored, nil, false, false)
+	result, err := newTestReconciler(c).reconcileStatus(ctx, stored, reconcileFindings{})
 	if err != nil {
 		t.Fatalf("reconcileStatus: unexpected error: %v", err)
 	}
@@ -864,7 +1023,7 @@ func TestReconcileStatus_ConflictRequeuesWithoutError(t *testing.T) {
 
 func TestReconcileStatus_StaleReadConflictKeepsNewerStatus(t *testing.T) {
 	mc := statusWriteTestMemcached()
-	c := newStatusTestClient(mc, statusTestStatefulSet("cache", int32Ptr(3), 3))
+	c := newStatusTestClient(mc, controlled(t, mc, statusTestStatefulSet("cache", int32Ptr(3), 3)))
 	key := client.ObjectKeyFromObject(mc)
 
 	stale := &memcachedv1beta1.Memcached{}
@@ -877,7 +1036,7 @@ func TestReconcileStatus_StaleReadConflictKeepsNewerStatus(t *testing.T) {
 		t.Fatalf("failed to write the newer status: %v", err)
 	}
 
-	result, err := newTestReconciler(c).reconcileStatus(context.Background(), stale, nil, false, false)
+	result, err := newTestReconciler(c).reconcileStatus(context.Background(), stale, reconcileFindings{})
 	if err != nil {
 		t.Fatalf("reconcileStatus: unexpected error: %v", err)
 	}
@@ -900,7 +1059,7 @@ func TestReconcileStatus_StaleReadConflictKeepsNewerStatus(t *testing.T) {
 func TestReconcileStatus_NonConflictUpdateErrorKeepsErrorPath(t *testing.T) {
 	mc := statusWriteTestMemcached()
 	var statusUpdates int
-	c := newFailingStatusWriteClient(mc, apierrors.NewInternalError(errors.New("injected status error")), &statusUpdates)
+	c := newFailingStatusWriteClient(t, mc, apierrors.NewInternalError(errors.New("injected status error")), &statusUpdates)
 	var buf bytes.Buffer
 	ctx := log.IntoContext(context.Background(), zap.New(zap.WriteTo(&buf)))
 
@@ -908,7 +1067,7 @@ func TestReconcileStatus_NonConflictUpdateErrorKeepsErrorPath(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(mc), stored); err != nil {
 		t.Fatalf("failed to get Memcached: %v", err)
 	}
-	result, err := newTestReconciler(c).reconcileStatus(ctx, stored, nil, false, false)
+	result, err := newTestReconciler(c).reconcileStatus(ctx, stored, reconcileFindings{})
 	if err == nil {
 		t.Fatal("expected an error, got nil")
 	}

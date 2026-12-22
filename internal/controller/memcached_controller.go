@@ -107,49 +107,70 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	metrics.RecordInstanceInfo(memcached.Name, memcached.Namespace, image, desiredReplicas)
 
-	var certManagerMissing bool
-	certManagerMissing, reconcileErr = r.reconcileCertificate(ctx, memcached)
+	var findings reconcileFindings
+	findings, reconcileErr = r.reconcileResources(ctx, memcached)
 	if reconcileErr != nil {
-		return ctrl.Result{}, reconcileErr
-	}
-
-	var missingSecrets []string
-	missingSecrets, reconcileErr = r.reconcileStatefulSet(ctx, memcached)
-	if reconcileErr != nil {
-		return ctrl.Result{}, reconcileErr
-	}
-
-	if reconcileErr = r.reconcileHPA(ctx, memcached); reconcileErr != nil {
-		return ctrl.Result{}, reconcileErr
-	}
-
-	if reconcileErr = r.reconcileService(ctx, memcached); reconcileErr != nil {
-		return ctrl.Result{}, reconcileErr
-	}
-
-	if reconcileErr = r.reconcilePDB(ctx, memcached); reconcileErr != nil {
-		return ctrl.Result{}, reconcileErr
-	}
-
-	var serviceMonitorMissing bool
-	serviceMonitorMissing, reconcileErr = r.reconcileServiceMonitor(ctx, memcached)
-	if reconcileErr != nil {
-		return ctrl.Result{}, reconcileErr
-	}
-
-	if reconcileErr = r.reconcileNetworkPolicy(ctx, memcached); reconcileErr != nil {
 		return ctrl.Result{}, reconcileErr
 	}
 
 	var statusResult ctrl.Result
-	statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets, certManagerMissing, serviceMonitorMissing)
+	statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, findings)
 	if reconcileErr != nil {
 		return ctrl.Result{}, reconcileErr
 	}
 
 	metrics.RecordReadyReplicas(memcached.Name, memcached.Namespace, memcached.Status.ReadyReplicas)
 
+	// A name conflict fails the pass only now, so that the status reports it.
+	if reconcileErr = findings.conflictError(); reconcileErr != nil {
+		return ctrl.Result{}, reconcileErr
+	}
+
 	return statusResult, nil
+}
+
+// reconcileResources runs the steps that create, update, or delete the owned resources of mc.
+// A name conflict, an existing object that mc does not control, is recorded in the findings and
+// is not returned as an error. After a Certificate or StatefulSet conflict the remaining steps
+// are skipped, because the StatefulSet mounts the Certificate's Secret and the HPA would scale
+// the foreign StatefulSet. None of the later steps builds on another, so they all run. Any other
+// error ends the method at once.
+func (r *MemcachedReconciler) reconcileResources(ctx context.Context, mc *memcachedv1beta1.Memcached) (reconcileFindings, error) {
+	var findings reconcileFindings
+	var err error
+
+	findings.certManagerMissing, err = r.reconcileCertificate(ctx, mc)
+	if err = findings.recordConflict(err); err != nil || len(findings.conflicts) > 0 {
+		return findings, err
+	}
+
+	findings.missingSecrets, err = r.reconcileStatefulSet(ctx, mc)
+	if err = findings.recordConflict(err); err != nil || len(findings.conflicts) > 0 {
+		return findings, err
+	}
+
+	if err = findings.recordConflict(r.reconcileHPA(ctx, mc)); err != nil {
+		return findings, err
+	}
+
+	if err = findings.recordConflict(r.reconcileService(ctx, mc)); err != nil {
+		return findings, err
+	}
+
+	if err = findings.recordConflict(r.reconcilePDB(ctx, mc)); err != nil {
+		return findings, err
+	}
+
+	findings.serviceMonitorMissing, err = r.reconcileServiceMonitor(ctx, mc)
+	if err = findings.recordConflict(err); err != nil {
+		return findings, err
+	}
+
+	if err = findings.recordConflict(r.reconcileNetworkPolicy(ctx, mc)); err != nil {
+		return findings, err
+	}
+
+	return findings, nil
 }
 
 // reconcileStatefulSet ensures the StatefulSet for the Memcached CR matches the desired state.
@@ -258,7 +279,7 @@ func (r *MemcachedReconciler) reconcileService(ctx context.Context, mc *memcache
 	_, err := r.reconcileResource(ctx, mc, svc, func() error {
 		constructService(mc, svc)
 		return nil
-	}, "Service")
+	}, serviceKind)
 	return err
 }
 
