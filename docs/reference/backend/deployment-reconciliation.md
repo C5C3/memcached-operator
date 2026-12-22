@@ -457,6 +457,10 @@ func (r *MemcachedReconciler) reconcileStatefulSet(ctx context.Context, mc *memc
 | StatefulSet exists, spec differs | Yes                    | Update        | `controllerutil.OperationResultUpdated` |
 | StatefulSet exists, spec matches | Yes                    | (no-op)       | `controllerutil.OperationResultNone`    |
 
+A StatefulSet of that name that the CR does not control is left alone, and the
+mutate function is not applied to it (see
+[Ownership Check](idempotent-create-or-update.md#ownership-check)).
+
 The mutate function runs **before** every create or update, ensuring the
 StatefulSet always reflects the current CR spec. External drift (manual edits)
 is corrected on the next reconciliation cycle. With autoscaling off, a
@@ -485,19 +489,23 @@ This enables:
 
 ### Error Handling
 
-| Error Scenario                  | Behavior                                                  |
-|---------------------------------|-----------------------------------------------------------|
-| API server unreachable          | Error returned, controller-runtime requeues with backoff  |
-| StatefulSet create/update fails | Error wrapped with context, returned for requeue          |
-| Owner reference conflict        | Error from `SetControllerReference`, returned for requeue |
-| Legacy Deployment fetch fails   | `fetching legacy Deployment: %w`, returned for requeue    |
-| Legacy Deployment delete fails  | `deleting legacy Deployment: %w`, returned for requeue    |
+| Error Scenario                       | Behavior                                                                                                |
+|--------------------------------------|---------------------------------------------------------------------------------------------------------|
+| API server unreachable               | Error returned, controller-runtime requeues with backoff                                                |
+| StatefulSet create/update fails      | Error wrapped with context, returned for requeue                                                        |
+| StatefulSet not controlled by the CR | StatefulSet left alone, later resource steps skipped, error returned for requeue after the status write |
+| Legacy Deployment fetch fails        | `fetching legacy Deployment: %w`, returned for requeue                                                  |
+| Legacy Deployment delete fails       | `deleting legacy Deployment: %w`, returned for requeue                                                  |
 
 StatefulSet errors are wrapped with `fmt.Errorf("reconciling StatefulSet: %w", err)`
 to provide context in logs while preserving the original error for
-`apierrors.IsXxx()` checks upstream. When the StatefulSet reconcile fails,
+`apierrors.IsXxx()` checks upstream. `Reconcile` returns a name conflict without
+this prefix (see
+[Ownership Check](idempotent-create-or-update.md#ownership-check)). When the StatefulSet reconcile fails,
 `deleteLegacyDeployment` is not called, so a legacy Deployment keeps serving
-until the StatefulSet exists.
+until the StatefulSet exists. A StatefulSet the CR does not control counts as
+such a failure, so the legacy Deployment then stays until the conflict is
+resolved.
 
 ---
 
@@ -608,9 +616,9 @@ and so needs `list` and `watch` as well as `get`. The operator keeps `get`,
 
 ## Reconcile Integration
 
-The `Reconcile` method calls `reconcileStatefulSet` after fetching the
-Memcached CR and reconciling the cert-manager Certificate (see
-[TLS Encryption](tls-encryption.md#reconcilecertificate)):
+The `Reconcile` method fetches the Memcached CR and calls `reconcileResources`,
+which calls `reconcileStatefulSet` after reconciling the cert-manager
+Certificate (see [TLS Encryption](tls-encryption.md#reconcilecertificate)):
 
 ```go
 func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -624,45 +632,59 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
     // ... reconcile metrics ...
 
-    var certManagerMissing bool
-    certManagerMissing, reconcileErr = r.reconcileCertificate(ctx, memcached)
+    var findings reconcileFindings
+    findings, reconcileErr = r.reconcileResources(ctx, memcached)
     if reconcileErr != nil {
         return ctrl.Result{}, reconcileErr
     }
-
-    var missingSecrets []string
-    missingSecrets, reconcileErr = r.reconcileStatefulSet(ctx, memcached)
-    if reconcileErr != nil {
-        return ctrl.Result{}, reconcileErr
-    }
-
-    // ... reconcileHPA, reconcileService, reconcilePDB ...
-
-    var serviceMonitorMissing bool
-    serviceMonitorMissing, reconcileErr = r.reconcileServiceMonitor(ctx, memcached)
-    if reconcileErr != nil {
-        return ctrl.Result{}, reconcileErr
-    }
-
-    // ... reconcileNetworkPolicy ...
 
     var statusResult ctrl.Result
-    statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, missingSecrets, certManagerMissing, serviceMonitorMissing)
+    statusResult, reconcileErr = r.reconcileStatus(ctx, memcached, findings)
     if reconcileErr != nil {
+        return ctrl.Result{}, reconcileErr
+    }
+
+    // ... ready replicas metric ...
+
+    // A name conflict fails the pass only now, so that the status reports it.
+    if reconcileErr = findings.conflictError(); reconcileErr != nil {
         return ctrl.Result{}, reconcileErr
     }
 
     return statusResult, nil
 }
+
+func (r *MemcachedReconciler) reconcileResources(ctx context.Context, mc *memcachedv1beta1.Memcached) (reconcileFindings, error) {
+    var findings reconcileFindings
+    var err error
+
+    findings.certManagerMissing, err = r.reconcileCertificate(ctx, mc)
+    if err = findings.recordConflict(err); err != nil || len(findings.conflicts) > 0 {
+        return findings, err
+    }
+
+    findings.missingSecrets, err = r.reconcileStatefulSet(ctx, mc)
+    if err = findings.recordConflict(err); err != nil || len(findings.conflicts) > 0 {
+        return findings, err
+    }
+
+    // ... reconcileHPA, reconcileService, reconcilePDB, reconcileServiceMonitor, reconcileNetworkPolicy ...
+
+    return findings, nil
+}
 ```
 
-| Scenario                                | Return Value         | Effect                                                    |
-|-----------------------------------------|----------------------|-----------------------------------------------------------|
-| CR not found (deleted)                  | `ctrl.Result{}, nil` | No requeue; owner ref cascade handles StatefulSet cleanup |
-| CR fetch fails                          | `ctrl.Result{}, err` | Requeue with exponential backoff                          |
-| StatefulSet reconcile succeeds          | `ctrl.Result{}, nil` | No requeue; missing Secrets forwarded to status           |
-| StatefulSet reconcile fails             | `ctrl.Result{}, err` | Requeue with exponential backoff                          |
-| Legacy Deployment fetch or delete fails | `ctrl.Result{}, err` | Requeue with exponential backoff                          |
+`recordConflict` stores a name conflict in the findings and returns `nil` for it
+(see [Name Conflicts](status-conditions-observedgeneration.md#name-conflicts)).
+
+| Scenario                                | Return Value         | Effect                                                                         |
+|-----------------------------------------|----------------------|--------------------------------------------------------------------------------|
+| CR not found (deleted)                  | `ctrl.Result{}, nil` | No requeue; owner ref cascade handles StatefulSet cleanup                      |
+| CR fetch fails                          | `ctrl.Result{}, err` | Requeue with exponential backoff                                               |
+| StatefulSet reconcile succeeds          | `ctrl.Result{}, nil` | No requeue; missing Secrets forwarded to status                                |
+| StatefulSet reconcile fails             | `ctrl.Result{}, err` | Requeue with exponential backoff                                               |
+| StatefulSet not controlled by the CR    | `ctrl.Result{}, err` | Later resource steps skipped, status written, requeue with exponential backoff |
+| Legacy Deployment fetch or delete fails | `ctrl.Result{}, err` | Requeue with exponential backoff                                               |
 
 ---
 
@@ -691,6 +713,7 @@ func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
   │  CreateOrUpdate:                     │
   │    ┌───────────────────────────────┐ │
   │    │ Mutate function               │ │
+  │    │  Ownership check              │ │
   │    │  constructStatefulSet         │ │
   │    │  (secretHash, restartTrigger) │ │
   │    │  SetControllerRef             │ │

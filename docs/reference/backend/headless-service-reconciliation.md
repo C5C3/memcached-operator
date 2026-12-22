@@ -124,7 +124,8 @@ my-cache-2.my-cache.default.svc
 A pod keeps its name across restarts and rolling updates, so its DNS name stays
 the same. The reconciler publishes these names, with port 11211, in
 `status.serverList` (see
-[Status Conditions](status-conditions-observedgeneration.md#serverlist)).
+[Status Conditions](status-conditions-observedgeneration.md#serverlist)). While
+a Service of that name exists that the CR does not control, the list is empty.
 
 The Service leaves `publishNotReadyAddresses` unset, so a pod's record resolves
 only while the pod is ready. An unready memcached refuses connections anyway.
@@ -194,6 +195,10 @@ func (r *MemcachedReconciler) reconcileService(ctx context.Context, mc *memcache
 | Service exists, spec differs | Yes                    | Update        | `controllerutil.OperationResultUpdated` |
 | Service exists, spec matches | Yes                    | (no-op)       | `controllerutil.OperationResultNone`    |
 
+A Service of that name that the CR does not control is left alone, and the
+mutate function is not applied to it (see
+[Ownership Check](idempotent-create-or-update.md#ownership-check)).
+
 The mutate function runs **before** every create or update, ensuring the Service
 always reflects the current CR spec. External drift (manual edits) is corrected
 on the next reconciliation cycle.
@@ -220,67 +225,71 @@ This enables:
 
 ### Error Handling
 
-| Error Scenario              | Behavior                                                  |
-|-----------------------------|-----------------------------------------------------------|
-| API server unreachable      | Error returned, controller-runtime requeues with backoff  |
-| Service create/update fails | Error wrapped with context, returned for requeue          |
-| Owner reference conflict    | Error from `SetControllerReference`, returned for requeue |
+| Error Scenario                   | Behavior                                                                                                       |
+|----------------------------------|----------------------------------------------------------------------------------------------------------------|
+| API server unreachable           | Error returned, controller-runtime requeues with backoff                                                       |
+| Service create/update fails      | Error wrapped with context, returned for requeue                                                               |
+| Service not controlled by the CR | Service left alone, `Ready=False`, later resource steps run, error returned for requeue after the status write |
 
 Errors are wrapped with `fmt.Errorf("reconciling Service: %w", err)` to
 provide context in logs while preserving the original error for
-`apierrors.IsXxx()` checks upstream.
+`apierrors.IsXxx()` checks upstream. `Reconcile` returns a name conflict without
+this prefix (see
+[Ownership Check](idempotent-create-or-update.md#ownership-check)).
 
 ---
 
 ## Reconcile Integration
 
-The `Reconcile` method calls `reconcileService` after `reconcileStatefulSet`
-and `reconcileHPA`:
+`reconcileResources`, which `Reconcile` runs before the status update, calls
+`reconcileService` after `reconcileStatefulSet` and `reconcileHPA`:
 
 ```go
-func (r *MemcachedReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-    memcached := &memcachedv1beta1.Memcached{}
-    if err := r.Get(ctx, req.NamespacedName, memcached); err != nil {
-        if apierrors.IsNotFound(err) {
-            return ctrl.Result{}, nil
-        }
-        return ctrl.Result{}, err
+func (r *MemcachedReconciler) reconcileResources(ctx context.Context, mc *memcachedv1beta1.Memcached) (reconcileFindings, error) {
+    var findings reconcileFindings
+    var err error
+
+    // ... reconcileCertificate ...
+
+    findings.missingSecrets, err = r.reconcileStatefulSet(ctx, mc)
+    if err = findings.recordConflict(err); err != nil || len(findings.conflicts) > 0 {
+        return findings, err
     }
 
-    // ... reconcile metrics, reconcileCertificate ...
-
-    var missingSecrets []string
-    missingSecrets, reconcileErr = r.reconcileStatefulSet(ctx, memcached)
-    if reconcileErr != nil {
-        return ctrl.Result{}, reconcileErr
+    if err = findings.recordConflict(r.reconcileHPA(ctx, mc)); err != nil {
+        return findings, err
     }
 
-    if reconcileErr = r.reconcileHPA(ctx, memcached); reconcileErr != nil {
-        return ctrl.Result{}, reconcileErr
+    if err = findings.recordConflict(r.reconcileService(ctx, mc)); err != nil {
+        return findings, err
     }
 
-    if reconcileErr = r.reconcileService(ctx, memcached); reconcileErr != nil {
-        return ctrl.Result{}, reconcileErr
-    }
+    // ... reconcilePDB, reconcileServiceMonitor, reconcileNetworkPolicy ...
 
-    // ... reconcilePDB, reconcileServiceMonitor, reconcileNetworkPolicy, reconcileStatus ...
-
-    return statusResult, nil
+    return findings, nil
 }
 ```
+
+`recordConflict` stores a name conflict in the findings and returns `nil` for it,
+so an HPA or a Service that the CR does not control does not stop the later steps.
+`Reconcile` returns the conflict as an error after the status write (see
+[Name Conflicts](status-conditions-observedgeneration.md#name-conflicts)).
 
 On the first reconcile of a new CR, the StatefulSet is created before the
 Service. The StatefulSet does not need the Service to exist; the per-pod DNS
 records appear once the Service is created later in the same reconcile.
 
-| Scenario                    | Return Value         | Effect                                                |
-|-----------------------------|----------------------|-------------------------------------------------------|
-| CR not found (deleted)      | `ctrl.Result{}, nil` | No requeue; owner ref cascade handles Service cleanup |
-| CR fetch fails              | `ctrl.Result{}, err` | Requeue with exponential backoff                      |
-| StatefulSet reconcile fails | `ctrl.Result{}, err` | Requeue; Service reconcile skipped                    |
-| HPA reconcile fails         | `ctrl.Result{}, err` | Requeue; Service reconcile skipped                    |
-| Service reconcile succeeds  | `ctrl.Result{}, nil` | Reconcile continues with the PDB                      |
-| Service reconcile fails     | `ctrl.Result{}, err` | Requeue with exponential backoff                      |
+| Scenario                             | Return Value         | Effect                                                            |
+|--------------------------------------|----------------------|-------------------------------------------------------------------|
+| CR not found (deleted)               | `ctrl.Result{}, nil` | No requeue; owner ref cascade handles Service cleanup             |
+| CR fetch fails                       | `ctrl.Result{}, err` | Requeue with exponential backoff                                  |
+| StatefulSet reconcile fails          | `ctrl.Result{}, err` | Requeue; Service reconcile skipped                                |
+| StatefulSet not controlled by the CR | `ctrl.Result{}, err` | Service reconcile skipped, status written, requeue                |
+| HPA reconcile fails                  | `ctrl.Result{}, err` | Requeue; Service reconcile skipped                                |
+| HPA not controlled by the CR         | `ctrl.Result{}, err` | Service reconciled, status written, requeue                       |
+| Service reconcile succeeds           | `ctrl.Result{}, nil` | Reconcile continues with the PDB                                  |
+| Service reconcile fails              | `ctrl.Result{}, err` | Requeue with exponential backoff                                  |
+| Service not controlled by the CR     | `ctrl.Result{}, err` | Later steps run, status written, requeue with exponential backoff |
 
 ---
 
@@ -318,6 +327,7 @@ records appear once the Service is created later in the same reconcile.
   │  CreateOrUpdate:            │
   │    ┌──────────────────────┐ │
   │    │ Mutate function      │ │
+  │    │  Ownership check     │ │
   │    │  constructService    │ │
   │    │  SetControllerRef    │ │
   │    └──────────────────────┘ │

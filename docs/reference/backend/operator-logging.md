@@ -57,10 +57,12 @@ default of `--zap-stacktrace-level`, `warn`, cannot be set with the flag.
 ### Debug and Integer Levels
 
 `debug` is the same as `1`. An integer `N` enables every entry logged at
-verbosity `V(N)` and below. The operator's own code logs below info in one
-place: `internal/controller/memcached_controller.go:190` logs "Skipping
-Deployment not controlled by this Memcached" at `V(1)`. controller-runtime
-logs at `V(1)` as well, and integer levels above 1 add its more verbose
+verbosity `V(N)` and below. The operator's own code logs three messages below
+info, all at `V(1)`, when it leaves a same-named object alone instead of
+deleting it: "Skipping Deployment not controlled by this Memcached", "Skipping
+Certificate not controlled by this Memcached", and "Skipping resource not
+controlled by this Memcached". The last covers the HPA, PodDisruptionBudget,
+ServiceMonitor, and NetworkPolicy of a disabled feature. controller-runtime logs at `V(1)` as well, and integer levels above 1 add its more verbose
 entries (it logs at `V(2)`, `V(4)`, `V(5)`, and `V(7)`).
 
 ### Sampling

@@ -253,7 +253,7 @@ The reason `ServiceMonitorNotAvailable` and a `Warning` event with the same reas
 spec.monitoring.serviceMonitor is set, but the monitoring.coreos.com/v1 ServiceMonitor API was not found when the operator started; install the Prometheus Operator CRDs and restart the operator
 ```
 
-A more serious problem hides this reason: the condition shows `CertManagerNotAvailable`, `SecretNotFound`, or too few ready replicas first. The event is recorded either way.
+A more serious problem hides this reason: the condition shows `AlreadyExists`, `CertManagerNotAvailable`, `SecretNotFound`, or too few ready replicas first. The event is recorded either way, unless a Certificate or StatefulSet conflict (`AlreadyExists`) stops the pass before the ServiceMonitor.
 
 **Check whether the ServiceMonitor CRD is installed:**
 
@@ -499,18 +499,38 @@ Fix: Raise the memory limit to fit the objects the operator caches. The cache gr
 
 **Reconcile fails with `exists but is not controlled by Memcached`**
 
-An object of a kind the operator creates (StatefulSet, Service, HorizontalPodAutoscaler, PodDisruptionBudget, NetworkPolicy, or ServiceMonitor) already exists with the name the operator would give it, and the Memcached does not control it. The operator does not adopt it.
+An object of a kind the operator creates (StatefulSet, Service, HorizontalPodAutoscaler, PodDisruptionBudget, NetworkPolicy, ServiceMonitor, or Certificate) already exists with the name the operator would give it, and the Memcached is not its controller.
+The operator neither changes nor adopts it, whatever labels it carries. The object is either someone else's or an orphan of an earlier Memcached, for example after `kubectl delete memcached <name> --cascade=orphan`.
 
-The reconcile fails with `<Kind> <namespace>/<name> exists but is not controlled by Memcached <name>`, and a `Warning` event with reason `AlreadyExists` is recorded on the Memcached:
+The instance reports `Degraded=True` with reason `AlreadyExists`, and the message names each object:
+
+```bash
+kubectl get memcached <name> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="Degraded")].message}'
+```
+
+```text
+Objects this Memcached needs exist but are not controlled by it: PodDisruptionBudget my-cache, NetworkPolicy my-cache; delete or rename them
+```
+
+A conflict on the Certificate or the StatefulSet stops the pass there: the operator creates, updates, and deletes none of the later resources until it is resolved, and the message does not name their conflicts yet.
+After any other conflict the remaining resources are reconciled as usual. A StatefulSet in conflict counts as missing, so the instance reports no ready replicas although the pods of that StatefulSet may run. `Ready` is `False` while the Certificate or the Service is in conflict, also when all replicas are ready.
+
+The reconcile also fails with `<Kind> <namespace>/<name> exists but is not controlled by Memcached <name>`, and a `Warning` event with reason `AlreadyExists` is recorded on the Memcached:
 
 ```bash
 kubectl get events -n <namespace> --field-selector reason=AlreadyExists
 kubectl logs -n memcached-operator-system deployment/memcached-operator-controller-manager -c manager | grep "exists but is not controlled by Memcached"
 ```
 
-Fix: Delete or rename the conflicting object. The operator retries with backoff and creates its own object once the name is free.
+Fix: Delete the conflicting object, or create it under another name. An orphan the operator created can instead be [handed over to the Memcached](upgrade.md#an-orphaned-object-can-be-handed-over). For a Certificate, see also section 9, TLS Certificate from issuerRef Not Issued.
 
-For a cert-manager Certificate the message reads `exists and is not controlled by Memcached`; see section 9, TLS Certificate from issuerRef Not Issued.
+Deleting an object that names no Memcached as controller triggers no reconcile; the operator finds the name free on its next retry. The retries back off to about 17 minutes apart. Any change to the Memcached triggers one at once:
+
+```bash
+kubectl annotate memcached <name> -n <namespace> retried-at="$(date +%s)" --overwrite
+```
+
+If the object is gone and the reason stays after a retry, another error ends the pass before the status is written. Check the operator log.
 
 **Leader election issues**
 
@@ -887,7 +907,8 @@ kubectl logs -n memcached-operator-system deployment/memcached-operator-controll
 
 **Degraded with reason `CertManagerNotAvailable`**
 
-The operator looks up the cert-manager Certificate API once at startup. When it finds none, it logs `cert-manager Certificate API not found; spec.security.tls.issuerRef will not be reconciled until the operator restarts`, creates no Certificate, and reports `Degraded=True` with reason `CertManagerNotAvailable` for every Memcached with `issuerRef`, ahead of `SecretNotFound`:
+The operator looks up the cert-manager Certificate API once at startup. When it finds none, it logs `cert-manager Certificate API not found; spec.security.tls.issuerRef will not be reconciled until the operator restarts`, creates no Certificate, and reports `Degraded=True` with reason `CertManagerNotAvailable` for every Memcached with `issuerRef`, ahead of `SecretNotFound`.
+Only `AlreadyExists` ranks higher. The message reads:
 
 ```text
 spec.security.tls.issuerRef is set, but the cert-manager.io/v1 Certificate API was not found when the operator started; install cert-manager and restart the operator
@@ -916,16 +937,17 @@ kubectl get clusterissuer <issuer>           # kind: ClusterIssuer
 
 Fix: Correct the issuer or `issuerRef`. Once cert-manager writes the Secret, the operator reconciles the Memcached and the pods start.
 
-**Reconcile fails with `exists and is not controlled by Memcached`**
+**Certificate `<name>-tls` exists but is not controlled by the Memcached**
 
-A Certificate named `<name>-tls` already exists and the Memcached does not control it, for example one created by hand. The operator never adopts or changes it. The reconcile fails with `Certificate <namespace>/<name>-tls exists and is not controlled by Memcached <name>`, and a `Warning` event with reason `AlreadyExists` is recorded on the Memcached:
+A Certificate named `<name>-tls` already exists and the Memcached is not its controller, for example one created by hand. The operator never adopts or changes it.
+The reconcile stops before the StatefulSet with `Certificate <namespace>/<name>-tls exists but is not controlled by Memcached <name>`. The instance reports `Degraded=True` with reason `AlreadyExists` and `Ready=False`, and a `Warning` event with reason `AlreadyExists` is recorded on the Memcached:
 
 ```bash
 kubectl get events -n <namespace> --field-selector reason=AlreadyExists
 kubectl get certificate <name>-tls -n <namespace> -o jsonpath='{.metadata.ownerReferences}'
 ```
 
-Fix: Delete the conflicting Certificate. cert-manager keeps its Secret by default. The operator retries with backoff and creates its own Certificate. A Memcached without `issuerRef` leaves such a Certificate alone.
+Fix: Delete the conflicting Certificate. cert-manager keeps its Secret by default. The operator creates its own Certificate on its next retry, which any change to the Memcached triggers at once (see section 5, Operator Not Reconciling). A Memcached without `issuerRef` leaves such a Certificate alone.
 
 ---
 
@@ -974,7 +996,7 @@ kubectl get servicemonitor -n <namespace> \
 
 ### Checking Owner References
 
-Every managed resource has an `ownerReference` pointing to the parent Memcached CR. This ensures garbage collection when the CR is deleted:
+Every managed resource has an `ownerReference` pointing to the parent Memcached CR. This ensures garbage collection when the CR is deleted, and the operator changes or deletes only objects that name the CR as their controller:
 
 ```bash
 kubectl get statefulset <name> -n <namespace> -o jsonpath='{.metadata.ownerReferences}' | jq .

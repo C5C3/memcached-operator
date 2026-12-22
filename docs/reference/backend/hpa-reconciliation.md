@@ -107,7 +107,7 @@ matches the desired state:
 ```go
 func (r *MemcachedReconciler) reconcileHPA(ctx context.Context, mc *memcachedv1beta1.Memcached) error {
     if !mc.IsAutoscalingEnabled() {
-        return r.deleteOwnedResource(ctx, &autoscalingv2.HorizontalPodAutoscaler{
+        return r.deleteOwnedResource(ctx, mc, &autoscalingv2.HorizontalPodAutoscaler{
             ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
         }, "HorizontalPodAutoscaler")
     }
@@ -135,8 +135,14 @@ The `mc.IsAutoscalingEnabled()` guard returns `false` (triggering HPA deletion) 
 - `spec.autoscaling.enabled` is `false`
 
 When `IsAutoscalingEnabled` returns `false`, the controller calls `deleteOwnedResource`
-to remove any existing HPA. This is idempotent — no error occurs if the HPA
-does not exist.
+to remove the HPA. It reads the HPA through the cache and deletes it only when the
+CR controls it. No error occurs if the HPA does not exist, and an HPA the CR does
+not control is left alone (see
+[Deleting a Disabled Resource](idempotent-create-or-update.md#deleting-a-disabled-resource)).
+
+With autoscaling enabled, an existing HPA of that name that the CR does not control
+is a [name conflict](status-conditions-observedgeneration.md#name-conflicts): it is
+left alone, `Degraded` reports it, and the later resources are still reconciled.
 
 ### Owner Reference
 
@@ -162,7 +168,9 @@ This enables:
 ### Reconciliation Order
 
 `reconcileHPA` is called between `reconcileStatefulSet` and
-`reconcileService` in the main `Reconcile` function.
+`reconcileService` in `reconcileResources`. After a name conflict on the
+StatefulSet it does not run, because the HPA targets the StatefulSet by name and
+would scale the foreign one.
 
 ---
 
@@ -363,7 +371,8 @@ spec:
 ```
 
 No HPA is created. The StatefulSet `spec.replicas` is set to 3. If an HPA
-previously existed (autoscaling was enabled then disabled), it is deleted.
+previously existed (autoscaling was enabled then disabled), it is deleted if the
+CR controls it.
 
 ---
 

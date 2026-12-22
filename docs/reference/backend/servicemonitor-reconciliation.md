@@ -135,7 +135,7 @@ func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *m
         return true, nil
     }
     if !mc.IsServiceMonitorEnabled() {
-        return false, r.deleteOwnedResource(ctx, &monitoringv1.ServiceMonitor{
+        return false, r.deleteOwnedResource(ctx, mc, &monitoringv1.ServiceMonitor{
             ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
         }, "ServiceMonitor")
     }
@@ -167,17 +167,22 @@ It returns `false` when:
 `ServiceMonitorAvailable` reports whether the operator found the ServiceMonitor
 API at startup. The two decide what the step does:
 
-| `ServiceMonitorAvailable` | ServiceMonitor requested | Requests for the kind                                                                     | Event                                  | Returns                                    |
-|---------------------------|--------------------------|-------------------------------------------------------------------------------------------|----------------------------------------|--------------------------------------------|
-| `true`                    | Yes                      | Create or update                                                                          | `Created` or `Updated` on a change     | `false`, and the error of a failed request |
-| `true`                    | No                       | Delete of the ServiceMonitor with the name of the CR; one that does not exist is no error | None                                   | `false`, and the error of a failed request |
-| `false`                   | Yes                      | None                                                                                      | `Warning` `ServiceMonitorNotAvailable` | `true, nil`                                |
-| `false`                   | No                       | None                                                                                      | None                                   | `false, nil`                               |
+| `ServiceMonitorAvailable` | ServiceMonitor requested | Requests for the kind                                                   | Event                                  | Returns                                    |
+|---------------------------|--------------------------|-------------------------------------------------------------------------|----------------------------------------|--------------------------------------------|
+| `true`                    | Yes                      | Create or update                                                        | `Created` or `Updated` on a change     | `false`, and the error of a failed request |
+| `true`                    | No                       | Read through the cache; delete only of a ServiceMonitor the CR controls | None                                   | `false`, and the error of a failed request |
+| `false`                   | Yes                      | None                                                                    | `Warning` `ServiceMonitorNotAvailable` | `true, nil`                                |
+| `false`                   | No                       | None                                                                    | None                                   | `false, nil`                               |
 
-`Reconcile` passes `serviceMonitorMissing` to `reconcileStatus`, which sets the
-`Degraded` condition (see
+`reconcileResources` stores `serviceMonitorMissing` in the findings it returns,
+and `reconcileStatus` sets the `Degraded` condition from them (see
 [Degraded](status-conditions-observedgeneration.md#degraded)). A missing API is
 not an error, so the steps after this one still run and the CR is not requeued.
+
+An existing ServiceMonitor of that name that the CR does not control is a
+[name conflict](status-conditions-observedgeneration.md#name-conflicts) when the
+CR requests one: it is left alone, `Degraded` reports it, and the later steps
+still run. When the CR requests none, it is left alone without a report.
 
 ### Owner Reference
 
@@ -203,8 +208,9 @@ This enables:
 ### Reconciliation Order
 
 `reconcileServiceMonitor` is called between `reconcilePDB` and
-`reconcileStatus` in the main `Reconcile` function. This ensures the Service
-(with metrics port) exists before the ServiceMonitor is created.
+`reconcileNetworkPolicy` in `reconcileResources`. The Service (with metrics port)
+is reconciled before the ServiceMonitor is created. A name conflict on the
+Service does not stop this step.
 
 ---
 
