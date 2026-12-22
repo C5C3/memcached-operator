@@ -1,0 +1,11 @@
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: test-name-conflict
+spec:
+  podSelector:
+    matchLabels:
+      app: unrelated
+  policyTypes:
+    - Ingress

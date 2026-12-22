@@ -1,0 +1,9 @@
+---
+apiVersion: memcached.c5c3.io/v1beta1
+kind: Memcached
+metadata:
+  name: test-name-conflict
+spec:
+  security:
+    networkPolicy:
+      enabled: true
