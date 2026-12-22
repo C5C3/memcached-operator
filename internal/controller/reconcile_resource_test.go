@@ -59,6 +59,16 @@ func newFakeClient(objs ...client.Object) client.WithWatch {
 	return fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(objs...).Build()
 }
 
+// controlled makes mc the controller of obj and returns obj, so that a test can seed an
+// object the reconciler may write to.
+func controlled[T client.Object](t *testing.T, mc *memcachedv1beta1.Memcached, obj T) T {
+	t.Helper()
+	if err := controllerutil.SetControllerReference(mc, obj, testScheme()); err != nil {
+		t.Fatalf("failed to set controller reference: %v", err)
+	}
+	return obj
+}
+
 func TestReconcileResource_CreatesNewResource(t *testing.T) {
 	mc := &memcachedv1beta1.Memcached{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace, UID: testOwnerUID},
@@ -95,14 +105,14 @@ func TestReconcileResource_UpdatesExistingResource(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace, UID: testOwnerUID},
 		Spec:       memcachedv1beta1.MemcachedSpec{},
 	}
-	existingSvc := &corev1.Service{
+	existingSvc := controlled(t, mc, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace},
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{Name: testStalePortName, Port: 9999},
 			},
 		},
-	}
+	})
 	c := newFakeClient(mc, existingSvc)
 	r := newTestReconciler(c)
 
@@ -134,9 +144,9 @@ func TestReconcileResource_RetriesOnConflict(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace, UID: testOwnerUID},
 		Spec:       memcachedv1beta1.MemcachedSpec{},
 	}
-	existingSvc := &corev1.Service{
+	existingSvc := controlled(t, mc, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace},
-	}
+	})
 
 	var updateCalls atomic.Int32
 	conflictErr := apierrors.NewConflict(
@@ -188,9 +198,9 @@ func TestReconcileResource_ExhaustsRetriesOnConflict(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace, UID: testOwnerUID},
 		Spec:       memcachedv1beta1.MemcachedSpec{},
 	}
-	existingSvc := &corev1.Service{
+	existingSvc := controlled(t, mc, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace},
-	}
+	})
 
 	conflictErr := apierrors.NewConflict(
 		schema.GroupResource{Group: "", Resource: "services"},
@@ -232,9 +242,9 @@ func TestReconcileResource_DoesNotRetryNonConflictErrors(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace, UID: testOwnerUID},
 		Spec:       memcachedv1beta1.MemcachedSpec{},
 	}
-	existingSvc := &corev1.Service{
+	existingSvc := controlled(t, mc, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace},
-	}
+	})
 
 	internalErr := apierrors.NewInternalError(fmt.Errorf("server exploded"))
 
@@ -379,14 +389,14 @@ func TestReconcileResource_EmitsUpdatedEvent(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace, UID: testOwnerUID},
 		Spec:       memcachedv1beta1.MemcachedSpec{},
 	}
-	existingSvc := &corev1.Service{
+	existingSvc := controlled(t, mc, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameTest, Namespace: testDefaultNamespace},
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{Name: testStalePortName, Port: 9999},
 			},
 		},
-	}
+	})
 	c := newFakeClient(mc, existingSvc)
 	recorder := events.NewFakeRecorder(10)
 	r := newTestReconcilerWithRecorder(c, recorder)
@@ -552,12 +562,12 @@ func TestReconcileResource_IncrementsMetricOnUpdate(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMetricUpdate, Namespace: testDefaultNamespace, UID: "m-2"},
 		Spec:       memcachedv1beta1.MemcachedSpec{},
 	}
-	existingSvc := &corev1.Service{
+	existingSvc := controlled(t, mc, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMetricUpdate, Namespace: testDefaultNamespace},
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{{Name: testStalePortName, Port: 9999}},
 		},
-	}
+	})
 	c := newFakeClient(mc, existingSvc)
 	r := newTestReconciler(c)
 
@@ -622,9 +632,9 @@ func TestReconcileResource_DoesNotIncrementMetricOnError(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMetricErr, Namespace: testDefaultNamespace, UID: "m-4"},
 		Spec:       memcachedv1beta1.MemcachedSpec{},
 	}
-	existingSvc := &corev1.Service{
+	existingSvc := controlled(t, mc, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceNameMetricErr, Namespace: testDefaultNamespace},
-	}
+	})
 
 	internalErr := apierrors.NewInternalError(fmt.Errorf("server exploded"))
 	baseClient := newFakeClient(mc, existingSvc)
@@ -663,6 +673,131 @@ func TestReconcileResource_DoesNotIncrementMetricOnError(t *testing.T) {
 	}
 	if unchangedAfter != unchangedBefore {
 		t.Errorf("Service/unchanged counter changed on error: before=%v after=%v", unchangedBefore, unchangedAfter)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Ownership: an object the Memcached does not control
+// ---------------------------------------------------------------------------
+
+// uncontrolledCase gives an object an owner that makes mc not its controller.
+type uncontrolledCase struct {
+	name string
+	own  func(mc *memcachedv1beta1.Memcached, obj client.Object) error
+}
+
+// uncontrolledCases lists the owner references an object that mc does not control can have.
+func uncontrolledCases() []uncontrolledCase {
+	return []uncontrolledCase{
+		{
+			name: "no owner reference",
+			own:  func(*memcachedv1beta1.Memcached, client.Object) error { return nil },
+		},
+		{
+			name: "controlled by a Memcached of the same name with another UID",
+			own: func(mc *memcachedv1beta1.Memcached, obj client.Object) error {
+				other := mc.DeepCopy()
+				other.UID = "other-uid"
+				return controllerutil.SetControllerReference(other, obj, testScheme())
+			},
+		},
+		{
+			name: "names the Memcached as a non-controller owner",
+			own: func(mc *memcachedv1beta1.Memcached, obj client.Object) error {
+				return controllerutil.SetOwnerReference(mc, obj, testScheme())
+			},
+		},
+	}
+}
+
+func TestReconcileResource_RefusesUncontrolledObject(t *testing.T) {
+	refuse := func(t *testing.T, own uncontrolledCase, recorder *events.FakeRecorder) {
+		t.Helper()
+		mc := alreadyExistsMemcached()
+		stored := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace}}
+		constructService(mc, stored)
+		stored.Spec.Ports[0].Port = 9999
+		if err := own.own(mc, stored); err != nil {
+			t.Fatalf("failed to set the owner reference: %v", err)
+		}
+
+		base := newFakeClient(mc, stored)
+		before := getStoredService(t, base, mc)
+		var writes atomic.Int32
+		c := interceptor.NewClient(base, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				writes.Add(1)
+				return c.Create(ctx, obj, opts...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				writes.Add(1)
+				return c.Update(ctx, obj, opts...)
+			},
+		})
+		r := newTestReconciler(c)
+		if recorder != nil {
+			r.Recorder = recorder
+		}
+
+		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace}}
+		mutateCalls := 0
+		_, err := r.reconcileResource(context.Background(), mc, svc, func() error {
+			mutateCalls++
+			constructService(mc, svc)
+			return nil
+		}, "Service")
+
+		want := "reconciling Service: Service default/test exists but is not controlled by Memcached test"
+		if err == nil || err.Error() != want {
+			t.Fatalf("expected error %q, got %v", want, err)
+		}
+		var conflict *notControlledError
+		if !errors.As(err, &conflict) {
+			t.Errorf("expected a *notControlledError in %v", err)
+		}
+		if mutateCalls != 0 {
+			t.Errorf("expected mutate not to be called, got %d calls", mutateCalls)
+		}
+		if n := writes.Load(); n != 0 {
+			t.Errorf("expected no Create or Update call, got %d", n)
+		}
+		if after := getStoredService(t, base, mc); !equality.Semantic.DeepEqual(before, after) {
+			t.Errorf("expected the stored Service unchanged, got %+v", after)
+		}
+	}
+
+	for _, tt := range uncontrolledCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := events.NewFakeRecorder(10)
+			refuse(t, tt, recorder)
+
+			want := "Warning AlreadyExists Service test exists and is not controlled by this Memcached; not adopting it"
+			if got := drainEvents(recorder); len(got) != 1 || got[0] != want {
+				t.Errorf("expected exactly the event %q, got %v", want, got)
+			}
+		})
+	}
+
+	t.Run("nil Recorder", func(t *testing.T) {
+		refuse(t, uncontrolledCases()[0], nil)
+	})
+}
+
+func TestReconcileResource_LiveRefusalIsNotControlledError(t *testing.T) {
+	mc := alreadyExistsMemcached()
+	base := newFakeClient(mc, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace}})
+	var counts cacheMissCounts
+	r := newTestReconciler(newCacheMissClient(base, &counts, nil))
+	r.APIReader = base
+
+	_, err := reconcileTestService(r, mc)
+	var conflict *notControlledError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("expected a *notControlledError, got %v", err)
+	}
+	want := `reconciling Service: Service default/test exists but is not controlled by Memcached test: services "test" already exists`
+	if err.Error() != want {
+		t.Errorf("expected error %q, got %q", want, err.Error())
 	}
 }
 

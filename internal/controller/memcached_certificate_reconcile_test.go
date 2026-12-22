@@ -207,7 +207,7 @@ var _ = Describe("Certificate reconciliation for spec.security.tls.issuerRef", f
 
 			err := reconcileWith(r, mc)
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("exists and is not controlled by Memcached"))
+			Expect(err.Error()).To(ContainSubstring("exists but is not controlled by Memcached"))
 			Expect(takeEvents(recorder)).To(ContainElement(
 				"Warning AlreadyExists Certificate " + mc.Name + "-tls exists and is not controlled by this Memcached; not adopting it"))
 

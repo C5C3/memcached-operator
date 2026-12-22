@@ -329,8 +329,9 @@ var _ = Describe("Status Reconciliation", func() {
 			// Create a StatefulSet with all 3 replicas ready.
 			sts := &appsv1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      mc.Name,
-					Namespace: mc.Namespace,
+					Name:            mc.Name,
+					Namespace:       mc.Namespace,
+					OwnerReferences: memcachedControllerRef(mc.Name, mc.UID),
 				},
 				Spec: appsv1.StatefulSetSpec{
 					Replicas: int32Ptr(3),
@@ -376,8 +377,9 @@ var _ = Describe("Status Reconciliation", func() {
 			// Create a StatefulSet with only 1 of 3 replicas ready.
 			sts := &appsv1.StatefulSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      mc.Name,
-					Namespace: mc.Namespace,
+					Name:            mc.Name,
+					Namespace:       mc.Namespace,
+					OwnerReferences: memcachedControllerRef(mc.Name, mc.UID),
 				},
 				Spec: appsv1.StatefulSetSpec{
 					Replicas: int32Ptr(3),

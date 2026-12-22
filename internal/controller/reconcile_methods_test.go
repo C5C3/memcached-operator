@@ -118,7 +118,7 @@ func TestReconcileStatefulSet_UpdatesExistingStatefulSet(t *testing.T) {
 	}
 	// Create an existing StatefulSet with different replicas.
 	replicas1 := int32(1)
-	existingSts := &appsv1.StatefulSet{
+	existingSts := controlled(t, mc, &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace},
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: &replicas1,
@@ -131,7 +131,7 @@ func TestReconcileStatefulSet_UpdatesExistingStatefulSet(t *testing.T) {
 				},
 			},
 		},
-	}
+	})
 	c := newFakeClient(mc, existingSts)
 	r := newTestReconciler(c)
 
@@ -190,10 +190,10 @@ func TestReconcileStatefulSet_KeepsReplicaCountSetByHPA(t *testing.T) {
 		},
 	}
 	// The HPA scaled the existing StatefulSet to 5 replicas.
-	existingSts := &appsv1.StatefulSet{
+	existingSts := controlled(t, mc, &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace},
 		Spec:       appsv1.StatefulSetSpec{Replicas: int32Ptr(5)},
-	}
+	})
 	c := newFakeClient(mc, existingSts)
 	r := newTestReconciler(c)
 
@@ -607,14 +607,14 @@ func TestReconcileService_UpdatesExistingService(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace, UID: testInstanceUID},
 		Spec:       memcachedv1beta1.MemcachedSpec{},
 	}
-	existingSvc := &corev1.Service{
+	existingSvc := controlled(t, mc, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace},
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{Name: "old-port", Port: 9999},
 			},
 		},
-	}
+	})
 	c := newFakeClient(mc, existingSvc)
 	r := newTestReconciler(c)
 
@@ -712,12 +712,12 @@ func TestReconcilePDB_UpdatesExistingPDB(t *testing.T) {
 	}
 	// Existing PDB with different settings.
 	existingMinAvail := intstr.FromInt32(2)
-	existingPDB := &policyv1.PodDisruptionBudget{
+	existingPDB := controlled(t, mc, &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace},
 		Spec: policyv1.PodDisruptionBudgetSpec{
 			MinAvailable: &existingMinAvail,
 		},
-	}
+	})
 	c := newFakeClient(mc, existingPDB)
 	r := newTestReconciler(c)
 
@@ -1089,7 +1089,7 @@ func TestReconcileNetworkPolicy_UpdatesExistingNetworkPolicy(t *testing.T) {
 		},
 	}
 	// Existing policy with only memcached port.
-	existingNP := &networkingv1.NetworkPolicy{
+	existingNP := controlled(t, mc, &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: testInstanceName, Namespace: testDefaultNamespace},
 		Spec: networkingv1.NetworkPolicySpec{
 			Ingress: []networkingv1.NetworkPolicyIngressRule{
@@ -1100,7 +1100,7 @@ func TestReconcileNetworkPolicy_UpdatesExistingNetworkPolicy(t *testing.T) {
 				},
 			},
 		},
-	}
+	})
 	c := newFakeClient(mc, existingNP)
 	r := newTestReconciler(c)
 
