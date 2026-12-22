@@ -11,9 +11,13 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -85,6 +89,19 @@ func (l *requestLog) namedGetCount(resource string) int {
 	n := 0
 	for _, req := range l.requests {
 		if req.method == http.MethodGet && path.Base(path.Dir(req.path)) == resource {
+			n++
+		}
+	}
+	return n
+}
+
+// deleteCount counts the recorded DELETE requests for a single object of resource.
+func (l *requestLog) deleteCount(resource string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, req := range l.requests {
+		if req.method == http.MethodDelete && path.Base(path.Dir(req.path)) == resource {
 			n++
 		}
 	}
@@ -285,6 +302,52 @@ var _ = Describe("Manager behind the production cache options", Ordered, func() 
 			g.Expect(svc.OwnerReferences).To(BeEmpty())
 			g.Expect(svc.Labels).NotTo(HaveKey(testLabelKeyAppManagedBy))
 		}, 2*time.Second, interval).Should(Succeed())
+	})
+
+	It("keeps same-named objects of disabled features that it does not control and sends no DELETE for them", func() {
+		name := uniqueName("foreign")
+		managedBy := map[string]string{testLabelKeyAppManagedBy: testLabelValueAppManagedBy}
+		selector := metav1.LabelSelector{MatchLabels: map[string]string{"app": "unrelated"}}
+		foreign := map[string]client.Object{
+			"horizontalpodautoscalers": &autoscalingv2.HorizontalPodAutoscaler{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+					ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "unrelated"},
+					MaxReplicas:    2,
+				},
+			},
+			"poddisruptionbudgets": &policyv1.PodDisruptionBudget{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec:       policyv1.PodDisruptionBudgetSpec{Selector: &selector},
+			},
+			"servicemonitors": &monitoringv1.ServiceMonitor{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: managedBy},
+				Spec:       monitoringv1.ServiceMonitorSpec{Selector: selector, Endpoints: []monitoringv1.Endpoint{{Port: "http"}}},
+			},
+			"networkpolicies": &networkingv1.NetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: managedBy},
+				Spec:       networkingv1.NetworkPolicySpec{PodSelector: selector},
+			},
+		}
+		for _, obj := range foreign {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+		}
+
+		mc := validMemcached(name)
+		mc.Namespace = ns
+		Expect(k8sClient.Create(ctx, mc)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mc), mc)).To(Succeed())
+			g.Expect(mc.Status.Conditions).NotTo(BeEmpty())
+		}, timeout, interval).Should(Succeed())
+
+		for resource, obj := range foreign {
+			uid := obj.GetUID()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(), "reading %s", resource)
+			Expect(obj.GetUID()).To(Equal(uid), "UID of %s", resource)
+			Expect(obj.GetOwnerReferences()).To(BeEmpty(), "owner references of %s", resource)
+			Expect(requests.deleteCount(resource)).To(BeZero(), "DELETE requests for %s", resource)
+		}
 	})
 
 	It("filters a cluster-wide cache by the managed-by label for Services but not for Memcacheds", func() {
