@@ -8,8 +8,8 @@ authentication, TLS encryption, mutual TLS (mTLS), NetworkPolicy lifecycle,
 Service annotation propagation, status degraded detection, scale-to-zero
 behavior, owner reference GC chain validation, HPA autoscaling lifecycle,
 the per-pod server list, a server certificate the operator requests from
-cert-manager (`issuerRef`), optional client authentication, and the exporter
-of instances with TLS.
+cert-manager (`issuerRef`), optional client authentication, the exporter of
+instances with TLS, and an object that has the name of one the operator needs.
 
 The memcached pods run in a StatefulSet. Assertion files keep their earlier
 names, such as `01-assert-deployment.yaml`, and step names such as
@@ -341,6 +341,15 @@ test/e2e/
 │   ├── 02-assert-status.yaml       # serverList with 3 entries in pod index order
 │   ├── 03-patch-scale-down.yaml    # Patch replicas to 2
 │   └── 04-assert-status.yaml       # serverList with 2 entries
+├── name-conflict/
+│   ├── chainsaw-test.yaml          # Test definition
+│   ├── 00-networkpolicy.yaml       # Foreign NetworkPolicy, podSelector app=unrelated
+│   ├── 01-memcached.yaml           # CR without spec.security (test-name-conflict)
+│   ├── 02-assert-status.yaml       # Ready=True, Degraded=False
+│   ├── 02-assert-foreign-networkpolicy.yaml # Foreign NetworkPolicy unchanged, no owner
+│   ├── 03-patch-enable-networkpolicy.yaml # Patch networkPolicy.enabled=true
+│   ├── 04-assert-status-conflict.yaml # Degraded=True (AlreadyExists), Ready=True
+│   └── 05-assert-networkpolicy.yaml # The operator's NetworkPolicy, port 11211
 └── resources/
     ├── memcached-minimal.yaml
     ├── assert-deployment.yaml
@@ -1074,6 +1083,38 @@ step's `catch` prints the Pod's log with `podLogs`.
 - `spec.monitoring.enabled` — Adds the exporter, which connects over TLS on an instance with TLS
 - `spec.security.tls.clientAuth` — `required`, which gives the exporter the server certificate and the Certificate the usage `client auth`
 
+### 29. Name Conflict
+
+**Directory**: `test/e2e/name-conflict/`
+
+Verifies that the operator leaves a NetworkPolicy alone that has the name of the
+CR but is not controlled by it, both while `networkPolicy` is disabled and after
+it is enabled, that the CR reports the conflict, and that the operator creates its
+own NetworkPolicy once the foreign one is deleted.
+
+| Step                                     | Operation                                     | Assertion                                                                                        |
+|------------------------------------------|-----------------------------------------------|--------------------------------------------------------------------------------------------------|
+| create-foreign-networkpolicy             | `apply` 00-networkpolicy.yaml                 | NetworkPolicy `test-name-conflict` with `podSelector` `app: unrelated`                           |
+| create-memcached-cr                      | `apply` 01-memcached.yaml                     | CR `test-name-conflict` without `spec.security`                                                  |
+| assert-status-ready                      | `assert` 02-assert-status.yaml                | readyReplicas: 1, Degraded=False, Ready=True                                                     |
+| assert-foreign-networkpolicy-kept        | `assert` 02-assert-foreign-networkpolicy.yaml | The NetworkPolicy still selects `app: unrelated` and has no owner reference                      |
+| enable-networkpolicy                     | `patch` 03-patch-enable-networkpolicy.yaml    | `spec.security.networkPolicy.enabled: true`                                                      |
+| assert-status-conflict                   | `assert` 04-assert-status-conflict.yaml       | Degraded=True with reason `AlreadyExists` and a message that names the NetworkPolicy, Ready=True |
+| assert-foreign-networkpolicy-not-adopted | `assert` 02-assert-foreign-networkpolicy.yaml | As before the patch                                                                              |
+| delete-foreign-networkpolicy             | `script` with `kubectl delete`                | The foreign NetworkPolicy is gone                                                                |
+| assert-networkpolicy-created             | `assert` 05-assert-networkpolicy.yaml         | NetworkPolicy with podSelector matching operator labels, the CR as controller, and port 11211    |
+| assert-status-recovered                  | `assert` 02-assert-status.yaml                | Degraded=False, Ready=True                                                                       |
+
+The delete runs `kubectl` instead of a Chainsaw `delete`. `kubectl` waits for the
+UID it deleted, while Chainsaw waits until no object of that name exists, and the
+operator can create its own before Chainsaw looks. The operator notices the free
+name on its next retry, because deleting an object that names no Memcached as
+controller triggers no reconcile.
+
+**CRD fields tested**:
+- `spec.security.networkPolicy.enabled` — Decides whether a same-named NetworkPolicy is a conflict
+- `status.conditions` — `Degraded` with reason `AlreadyExists`
+
 ---
 
 ## Test Patterns
@@ -1313,6 +1354,14 @@ scrapes the exporters from a Pod (scenario 28). This means:
 | The exporter reaches memcached over TLS without a client certificate       | exporter-tls      | Two exporter args, no mount, `memcached_up 1` from `test-exporter-tls`                                     |
 | With `clientAuth: required` the exporter presents the server's certificate | exporter-tls      | Four exporter args, TLS mount, Certificate usage `client auth`, `memcached_up 1` from `test-exporter-mtls` |
 | The webhook rejects monitoring together with SASL                          | webhook-rejection | Error contains `memcached-exporter cannot authenticate to memcached`                                       |
+
+### Name Conflict E2E Tests
+
+| Requirement                                                 | Test Scenario | Key Assertions                                                                                |
+|-------------------------------------------------------------|---------------|-----------------------------------------------------------------------------------------------|
+| A foreign object next to a disabled feature is not deleted  | name-conflict | NetworkPolicy `test-name-conflict` keeps its `podSelector` with `networkPolicy` disabled      |
+| A foreign object is not adopted when the feature is enabled | name-conflict | Same `podSelector`, no owner reference, Degraded=True with reason `AlreadyExists`, Ready=True |
+| The operator creates its own object once the name is free   | name-conflict | NetworkPolicy with the CR as controller and port 11211, Degraded=False                        |
 
 ---
 

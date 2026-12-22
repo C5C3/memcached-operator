@@ -88,8 +88,8 @@ The reads go two ways:
   `unstructured.Unstructured`. The manager's client does not cache
   unstructured objects, so it reads the Certificate from the API server: one
   GET per reconcile of an instance with `tls.issuerRef`. That read also sees a
-  Certificate without the managed-by label, and the mutate function refuses
-  to adopt one the Memcached does not control.
+  Certificate without the managed-by label, so `reconcileResource` finds a
+  foreign one with or without it and refuses to adopt it.
 - `deleteOwnedCertificate` reads the Certificate as
   `metav1.PartialObjectMetadata` through the cached client: one cache read per
   reconcile of an instance without `tls.issuerRef`.
@@ -99,8 +99,11 @@ The reads go two ways:
 ## The managed-by Label
 
 An object without the managed-by label is invisible to the cache, while it
-still exists on the API server. The reconciler handles the three cases this
-creates:
+still exists on the API server. The label only decides how the reconciler finds
+an object. Whether it writes to the object depends on the controller owner
+reference alone (see
+[Ownership Check](idempotent-create-or-update.md#ownership-check)). The
+reconciler handles the cases this creates:
 
 - **An owned object lost the label.** The watch reports the object as deleted,
   which enqueues the Memcached that owns it. The create in `reconcileResource`
@@ -108,13 +111,21 @@ creates:
   server, logs `Resource exists but is not in the cache, reading it from the API server`,
   and updates it because the Memcached controls it. The update restores the
   label, so the object re-enters the cache.
-- **A same-named object that the Memcached does not control.** `updateLive`
-  leaves it alone. The reconcile fails with
-  `<Kind> <namespace>/<name> exists but is not controlled by Memcached <name>: ...`,
-  a `Warning` event with reason `AlreadyExists` is recorded on the Memcached,
-  and the request is retried with backoff until the object is removed or
-  renamed (see
+- **A same-named object that the Memcached does not control.** Without the label,
+  the create fails with AlreadyExists, and `updateLive` reads the object and
+  refuses it (see
   [Idempotent Create-or-Update](idempotent-create-or-update.md#alreadyexists-objects-the-cache-cannot-see)).
+  With the label, the cached read finds it, and the same check refuses it before
+  the mutate function runs. Either way the object stays as it is, a `Warning`
+  event with reason `AlreadyExists` is recorded on the Memcached, `Degraded`
+  names the object, and the reconcile fails with
+  `<Kind> <namespace>/<name> exists but is not controlled by Memcached <name>`.
+  It is retried with backoff until the object is removed or renamed.
+- **An object of a disabled feature.** `deleteOwnedResource` reads the HPA,
+  PodDisruptionBudget, ServiceMonitor, or NetworkPolicy through the cache. It
+  deletes one the Memcached controls and leaves any other alone. An owned object
+  that lost the label is not found and so not deleted. Garbage collection still
+  deletes it with the Memcached.
 - **A legacy Deployment without the label.** The Deployment informer holds
   only labeled Deployments. Every Deployment an earlier release created
   carries the label, but one whose label was removed is not found and so not

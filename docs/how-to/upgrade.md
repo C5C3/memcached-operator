@@ -217,7 +217,10 @@ Deployment and Secret in the cluster (see
 ### Same-named objects are no longer adopted
 
 An object named like a Memcached instance, of a kind the operator creates, that
-the Memcached does not control is no longer overwritten and adopted. The
+lacks the label and that the Memcached does not control is no longer overwritten
+and adopted. v0.8.0 still adopts one that carries the label but has no
+controller; later releases refuse it too (see
+[Upgrading to the ownership check](#upgrading-to-the-ownership-check)). The
 reconcile fails with
 `<Kind> <namespace>/<name> exists but is not controlled by Memcached <name>`,
 and a `Warning` event with reason `AlreadyExists` is recorded on the
@@ -636,6 +639,101 @@ To remove the CRD and every Memcached in the cluster, delete the CRD after
 kubectl delete crd memcacheds.memcached.c5c3.io
 ```
 
+## Upgrading to the ownership check
+
+Up to v0.8.0 the operator found the objects of an instance by name. It deleted a
+HorizontalPodAutoscaler, PodDisruptionBudget, ServiceMonitor, or NetworkPolicy
+named like a Memcached with that feature disabled, whoever had created it. It
+also took over a same-named object that carried the operator's labels but had no
+controller. Releases after v0.8.0 change or delete an object only when the
+Memcached is its controller.
+
+Objects the operator created carry that reference and need no action. An object
+that an earlier release adopted carries it too and stays managed.
+
+### Orphaned objects are refused
+
+`kubectl delete memcached <name> --cascade=orphan` leaves the objects of the
+instance behind, with the operator's labels but without a controller. When a
+Memcached of that name is created again, the operator no longer takes them over.
+The instance reports `Degraded=True` with reason `AlreadyExists`, and the message
+names the objects. List the affected instances after the upgrade:
+
+```bash
+kubectl get memcacheds.memcached.c5c3.io -A -o json | jq -r '.items[]
+  | .metadata as $m | .status.conditions[]?
+  | select(.type == "Degraded" and .reason == "AlreadyExists")
+  | "\($m.namespace)/\($m.name) \(.message)"'
+```
+
+The `READY` column of `kubectl get memcached` does not name the problem. It counts
+ready replicas, and it is empty while the StatefulSet itself is refused, although
+its pods keep running.
+
+Delete each object the message names, so that the operator creates its own, or
+[hand it over](#an-orphaned-object-can-be-handed-over). Deleting the StatefulSet
+restarts all pods of the instance with an empty cache.
+
+A conflict on the Certificate or the StatefulSet stops the later steps and hides
+their conflicts, so read the condition again after each fix. This command lists
+every object of an instance without a controller at once, including those of
+disabled features:
+
+```bash
+kubectl get statefulset,service,hpa,pdb,networkpolicy,servicemonitor,certificate -n <namespace> \
+  -l app.kubernetes.io/managed-by=memcached-operator,app.kubernetes.io/instance=<name> -o json |
+  jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .controller) | not)
+  | "\(.kind) \(.metadata.name)"'
+```
+
+Leave out `servicemonitor` or `certificate` where the ServiceMonitor CRD or
+cert-manager is not installed.
+
+The operator retries a refused object with backoff, at most about 17 minutes
+apart. To retry at once, change the Memcached, for example with an annotation:
+
+```bash
+kubectl annotate memcached <name> -n <namespace> retried-at="$(date +%s)" --overwrite
+```
+
+The reason `AlreadyExists` can also appear for a moment after a Memcached is
+deleted and created again without `--cascade=orphan`. It clears once garbage
+collection has removed the objects of the old one.
+
+### An orphaned object can be handed over
+
+To keep an orphaned object, for example a StatefulSet whose pods hold a warm
+cache, make the Memcached its controller. The operator then manages it again
+without creating it anew:
+
+```bash
+uid=$(kubectl get memcached <name> -n <namespace> -o jsonpath='{.metadata.uid}')
+kubectl patch statefulset <statefulset-name> -n <namespace> --type merge -p '{"metadata":{"ownerReferences":[{"apiVersion":"memcached.c5c3.io/v1beta1","kind":"Memcached","name":"<name>","uid":"'"$uid"'","controller":true,"blockOwnerDeletion":true}]}}'
+```
+
+Repeat the `kubectl patch` for each object the message names, with its kind and
+name. Use it only for objects the operator created: the patch replaces all owner
+references of the object, and the operator then overwrites its spec.
+
+### Foreign objects next to a disabled feature are left alone
+
+A HorizontalPodAutoscaler, PodDisruptionBudget, ServiceMonitor, or NetworkPolicy
+named like a Memcached stays when that feature is disabled and the Memcached does
+not control the object. This is not an error, so no condition and no event reports
+it. Only an object with the label `app.kubernetes.io/managed-by: memcached-operator`
+gets a log line, at debug level; the operator does not see one without it.
+
+Check for an orphaned HorizontalPodAutoscaler next to disabled autoscaling and
+delete it. It keeps scaling the StatefulSet, and the operator keeps setting the
+replica count back to `spec.replicas`. Earlier releases deleted it.
+
+### Rolling back brings the deletes back
+
+After a rollback, the previous release deletes the same-named objects of disabled
+features on its first pass, whoever created them. It also takes over same-named
+objects that carry the operator's labels but have no controller. Rename the
+objects you want to keep before you roll back.
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may
@@ -777,7 +875,8 @@ kubectl get memcached <name> -n <namespace> -o jsonpath='{.status.conditions}' |
 Confirm:
 
 - `Available` is `True`
-- `Degraded` is `False`
+- `Degraded` is `False`; for the reason `AlreadyExists`, see
+  [Upgrading to the ownership check](#upgrading-to-the-ownership-check)
 - `Progressing` is `False`
 
 ### Verify managed resources

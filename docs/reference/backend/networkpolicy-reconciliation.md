@@ -180,8 +180,8 @@ This enables:
 
 ### Reconciliation Order
 
-`reconcileNetworkPolicy` is called between `reconcileServiceMonitor` and
-`reconcileStatus` in the main `Reconcile` function.
+`reconcileNetworkPolicy` is the last step of `reconcileResources`, after
+`reconcileServiceMonitor`. `Reconcile` then calls `reconcileStatus`.
 
 ---
 

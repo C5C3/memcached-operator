@@ -84,7 +84,7 @@ Users describe the desired state through a `Memcached` Custom Resource. The oper
 
 ### Idempotent
 
-Every reconciliation produces the same outcome regardless of how many times it runs. The operator uses the `controllerutil.CreateOrUpdate` pattern: it builds the desired state for each managed resource and applies it, creating the resource if it does not exist or updating it if it differs.
+Every reconciliation produces the same outcome regardless of how many times it runs. The operator uses the `controllerutil.CreateOrUpdate` pattern: it builds the desired state for each managed resource and applies it, creating the resource if it does not exist or updating it if it differs. It leaves an existing object alone that the CR does not control.
 
 ### Kubernetes-native
 
@@ -138,8 +138,9 @@ Reconcile(ctx, req)
 |
 +-- 3. Reconcile Certificate (if cert-manager was found at startup)
 |   +-- With TLS enabled and issuerRef set: build the desired Certificate <name>-tls
-|   |   (unstructured) and CreateOrUpdate it, refusing one the CR does not control
+|   |   (unstructured) and CreateOrUpdate it
 |   +-- Otherwise: delete the Certificate <name>-tls if the CR controls it
+|   +-- Name conflict? --> continue with step 9
 |
 +-- 4. Reconcile StatefulSet
 |   +-- Build desired StatefulSet spec
@@ -148,6 +149,7 @@ Reconcile(ctx, req)
 |   |   +-- Update if spec differs
 |   +-- Set owner reference on StatefulSet
 |   +-- Delete the legacy Deployment named like the CR (only if the CR controls it)
+|   +-- Name conflict? --> continue with step 9
 |
 +-- 5. Reconcile Service (headless, clusterIP: None)
 |   +-- Build desired Service spec
@@ -158,29 +160,38 @@ Reconcile(ctx, req)
 |   +-- Build desired PDB spec
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
+|   +-- Otherwise: delete the PDB if the CR controls it
 |
 +-- 7. Reconcile ServiceMonitor (if monitoring.serviceMonitor is set)
 |   +-- Skip if the ServiceMonitor API was not found at startup (Degraded)
 |   +-- Build desired ServiceMonitor spec
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
+|   +-- Otherwise: delete the ServiceMonitor if the CR controls it
 |
 +-- 8. Reconcile NetworkPolicy (if security.networkPolicy enabled)
 |   +-- Build desired NetworkPolicy spec
 |   +-- CreateOrUpdate
 |   +-- Set owner reference
+|   +-- Otherwise: delete the NetworkPolicy if the CR controls it
 |
 +-- 9. Update Status
-|   +-- Read StatefulSet status (readyReplicas)
+|   +-- Read StatefulSet status (readyReplicas); one the CR does not control counts as missing
 |   +-- Set conditions: Available, Progressing, Degraded, Ready
 |   +-- Set serverList, one entry per pod from the StatefulSet replica count
+|   |   (empty during a name conflict on the Service)
 |   +-- Set observedGeneration
 |   +-- Patch status sub-resource
 |
 +-- 10. Return result
     +-- No timed requeue; a change to the owned StatefulSet's status triggers the next reconcile through the watch
     +-- Exception: a 409 Conflict on the status write requeues the pass after 1 s without an error
+    +-- Exception: a name conflict in steps 3 to 8 returns an error, and the pass is retried with backoff
 ```
+
+A name conflict is an existing object that has the name of one the CR needs while the CR is not its controller.
+The operator leaves that object alone and names it in the `Degraded` condition with reason `AlreadyExists`. A conflict on the Certificate or the StatefulSet skips the later resources, because they build on the two; after any other conflict they are reconciled as usual.
+Any other error in steps 3 to 8 ends the pass at once, without a status update.
 
 ### Create-or-Update Pattern
 
@@ -195,6 +206,10 @@ sts := &appsv1.StatefulSet{
 }
 
 op, err := controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
+    // Leave an existing object alone that the CR does not control
+    if sts.GetResourceVersion() != "" && !metav1.IsControlledBy(sts, mc) {
+        return r.refuseAdoption(mc, sts, "StatefulSet")
+    }
     // Keep the stored containers, because constructStatefulSet replaces the spec
     storedContainers := sts.Spec.Template.Spec.Containers
     // Set the desired state on the resource
@@ -206,7 +221,7 @@ op, err := controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
 })
 ```
 
-This pattern is idempotent: if the resource already exists and matches the desired state, the update is a no-op. If it differs, the resource is updated in place. If it does not exist, it is created.
+This pattern is idempotent: if the resource already exists and matches the desired state, the update is a no-op. If it differs, the resource is updated in place. If it does not exist, it is created. If it exists and the CR does not control it, it stays as it is and the pass reports a [name conflict](../reference/backend/idempotent-create-or-update.md#ownership-check).
 
 The API server fills StatefulSet fields that the builder leaves empty, such as `revisionHistoryLimit`, the pod's `restartPolicy`, `dnsPolicy`, and `schedulerName`, the container's termination message settings, the probe timeout and thresholds, and the Secret volume mode. `setStatefulSetServerDefaults` writes those values itself, so the desired state matches the stored StatefulSet when nothing changed. A container keeps the image pull policy the API server chose for it while its image is unchanged; after an image change the API server chooses again. A pass with nothing to change therefore sends no update, emits no event, and counts as `unchanged` in `memcached_operator_reconcile_resource_total`.
 
@@ -267,15 +282,15 @@ See [TLS Encryption](../reference/backend/tls-encryption.md#cert-manager-certifi
 
 The operator uses standard Kubernetes conditions to communicate the state of a `Memcached` instance:
 
-| Condition     | Meaning                                                                                                                                                                                                                          |
-|---------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `Available`   | `True` when the StatefulSet has at least one ready pod                                                                                                                                                                           |
-| `Progressing` | `True` when a rollout or scale operation is in progress                                                                                                                                                                          |
-| `Degraded`    | `True` when fewer replicas than desired are ready, a referenced Secret is missing, `issuerRef` is set and the operator found no cert-manager, or `monitoring.serviceMonitor` is set and the operator found no ServiceMonitor API |
+| Condition     | Meaning                                                                                                                                                                                                                                                                                     |
+|---------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `Available`   | `True` when the StatefulSet has at least one ready pod                                                                                                                                                                                                                                      |
+| `Progressing` | `True` when a rollout or scale operation is in progress                                                                                                                                                                                                                                     |
+| `Degraded`    | `True` when an object the CR needs exists but is not controlled by it, fewer replicas than desired are ready, a referenced Secret is missing, `issuerRef` is set and the operator found no cert-manager, or `monitoring.serviceMonitor` is set and the operator found no ServiceMonitor API |
 
 Condition updates use `meta.SetStatusCondition` to handle `lastTransitionTime` correctly -- the transition time is only updated when the condition's status value actually changes.
 
-The `status.observedGeneration` field is set to the CR's `metadata.generation` after each successful reconciliation, allowing clients to determine whether the status reflects the latest spec changes.
+The `status.observedGeneration` field is set to the CR's `metadata.generation` with each status update, allowing clients to determine whether the status reflects the latest spec changes.
 
 ---
 
@@ -292,14 +307,19 @@ ownerReferences:
     blockOwnerDeletion: true
 ```
 
-This enables Kubernetes garbage collection: when the `Memcached` CR is deleted, the garbage collector automatically deletes all owned resources. No finalizer is required for this basic cleanup. The Secret that cert-manager writes for a Certificate is not owned by the CR, and cert-manager by default leaves it in place when the Certificate is deleted.
+This enables Kubernetes garbage collection: when the `Memcached` CR is deleted, the garbage collector automatically deletes all owned resources. No finalizer is required for this basic cleanup.
+
+The reference also decides which objects the operator writes to. It updates an existing object, or deletes one of a disabled feature, only when the reference holds the UID of the CR. Labels do not count. An object without such a reference, including one left behind by `kubectl delete memcached <name> --cascade=orphan`, is neither changed nor adopted; see [Ownership Check](../reference/backend/idempotent-create-or-update.md#ownership-check).
+
+The Secret that cert-manager writes for a Certificate is not owned by the CR, and cert-manager by default leaves it in place when the Certificate is deleted.
 
 ---
 
 ## Requeue Strategy
 
-The reconciler does not poll on a timer. The watch on the owned StatefulSet enqueues the Memcached CR whenever the StatefulSet or its status changes, so rollout progress is tracked through events. A reconcile that returns an error is requeued with exponential backoff.
-The one timed requeue follows a 409 Conflict on the status write: the pass drops the status it computed, logs `Status update conflict, requeueing` at Info level, and returns `RequeueAfter: 1s` without an error, so the next pass recomputes the status from a fresh read.
+The reconciler does not poll on a timer. The watch on the owned StatefulSet enqueues the Memcached CR whenever the StatefulSet or its status changes, so rollout progress is tracked through events. A reconcile that returns an error is requeued with exponential backoff, at most 1000 s (about 17 minutes) apart.
+A name conflict is such an error: deleting an object that names no `Memcached` as controller triggers no reconcile, so the retry is what finds the name free.
+The one timed requeue follows a 409 Conflict on the status write without a name conflict in the same pass: the pass drops the status it computed, logs `Status update conflict, requeueing` at Info level, and returns `RequeueAfter: 1s` without an error, so the next pass recomputes the status from a fresh read.
 
 ---
 
