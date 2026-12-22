@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -798,6 +799,116 @@ func TestReconcileResource_LiveRefusalIsNotControlledError(t *testing.T) {
 	want := `reconciling Service: Service default/test exists but is not controlled by Memcached test: services "test" already exists`
 	if err.Error() != want {
 		t.Errorf("expected error %q, got %q", want, err.Error())
+	}
+}
+
+func TestDeleteOwnedResource(t *testing.T) {
+	const kind = "NetworkPolicy"
+	const storedUID = types.UID("np-uid")
+	networkPolicies := networkingv1.Resource("networkpolicies")
+	unavailable := apierrors.NewServiceUnavailable("x")
+	uncontrolled := uncontrolledCases()
+	controlledByMC := func(mc *memcachedv1beta1.Memcached, obj client.Object) error {
+		return controllerutil.SetControllerReference(mc, obj, testScheme())
+	}
+
+	conflict := apierrors.NewConflict(networkPolicies, testInstanceNameTest, errors.New("precondition failed: UID"))
+
+	tests := []struct {
+		name string
+		// own sets the owner of the stored NetworkPolicy; nil stores none.
+		own         func(mc *memcachedv1beta1.Memcached, obj client.Object) error
+		getErr      error
+		deleteErr   error
+		wantDeletes int
+		wantStored  bool
+		wantErr     error
+		wantPrefix  string
+	}{
+		{name: "no object of that name"},
+		{name: uncontrolled[0].name, own: uncontrolled[0].own, wantStored: true},
+		{name: uncontrolled[1].name, own: uncontrolled[1].own, wantStored: true},
+		{name: uncontrolled[2].name, own: uncontrolled[2].own, wantStored: true},
+		{name: "controlled object", own: controlledByMC, wantDeletes: 1},
+		{
+			name: "read fails", own: uncontrolled[0].own, getErr: unavailable, wantStored: true,
+			wantErr: unavailable, wantPrefix: "fetching NetworkPolicy: ",
+		},
+		{
+			name: "object deleted since the read", own: controlledByMC, wantDeletes: 1, wantStored: true,
+			deleteErr: apierrors.NewNotFound(networkPolicies, testInstanceNameTest),
+		},
+		{
+			name: "object replaced since the read", own: controlledByMC, wantDeletes: 1, wantStored: true,
+			deleteErr: conflict, wantErr: conflict, wantPrefix: "deleting NetworkPolicy: ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := alreadyExistsMemcached()
+			objs := []client.Object{mc}
+			if tt.own != nil {
+				stored := &networkingv1.NetworkPolicy{
+					ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace, UID: storedUID, Labels: labelsForMemcached(mc.Name)},
+				}
+				if err := tt.own(mc, stored); err != nil {
+					t.Fatalf("failed to set the owner reference: %v", err)
+				}
+				objs = append(objs, stored)
+			}
+			base := newFakeClient(objs...)
+
+			// The fake client ignores a UID precondition, so the interceptor records it.
+			var deletes []client.DeleteOptions
+			c := interceptor.NewClient(base, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if tt.getErr != nil {
+						return tt.getErr
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					var got client.DeleteOptions
+					got.ApplyOptions(opts)
+					deletes = append(deletes, got)
+					if tt.deleteErr != nil {
+						return tt.deleteErr
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			recorder := events.NewFakeRecorder(10)
+			r := newTestReconcilerWithRecorder(c, recorder)
+
+			np := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace}}
+			err := r.deleteOwnedResource(context.Background(), mc, np, kind)
+
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("expected error %v, got %v", tt.wantErr, err)
+			}
+			if err != nil && !strings.HasPrefix(err.Error(), tt.wantPrefix) {
+				t.Errorf("expected the message to start with %q, got %q", tt.wantPrefix, err.Error())
+			}
+			if want := apierrors.IsConflict(tt.wantErr); apierrors.IsConflict(err) != want {
+				t.Errorf("IsConflict(%v) = %v, want %v", err, !want, want)
+			}
+			if len(deletes) != tt.wantDeletes {
+				t.Fatalf("expected %d Delete calls, got %d", tt.wantDeletes, len(deletes))
+			}
+			for _, d := range deletes {
+				if d.Preconditions == nil || d.Preconditions.UID == nil || *d.Preconditions.UID != storedUID {
+					t.Errorf("expected the UID precondition %q, got %+v", storedUID, d.Preconditions)
+				}
+			}
+			err = base.Get(context.Background(), client.ObjectKeyFromObject(mc), &networkingv1.NetworkPolicy{})
+			if stored := err == nil; stored != tt.wantStored {
+				t.Errorf("NetworkPolicy stored = %v, want %v (%v)", stored, tt.wantStored, err)
+			}
+			if got := drainEvents(recorder); len(got) != 0 {
+				t.Errorf("expected no event, got %v", got)
+			}
+		})
 	}
 }
 

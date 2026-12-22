@@ -895,6 +895,7 @@ func TestReconcileServiceMonitor_RequestErrors(t *testing.T) {
 	tests := []struct {
 		name       string
 		monitoring *memcachedv1beta1.MonitoringSpec
+		stored     bool // a ServiceMonitor that the Memcached controls exists
 		funcs      interceptor.Funcs
 		wantPrefix string
 	}{
@@ -909,7 +910,8 @@ func TestReconcileServiceMonitor_RequestErrors(t *testing.T) {
 			wantPrefix: "reconciling ServiceMonitor: ",
 		},
 		{
-			name: "delete fails",
+			name:   "delete fails",
+			stored: true,
 			funcs: interceptor.Funcs{
 				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
 					return requestErr
@@ -921,7 +923,13 @@ func TestReconcileServiceMonitor_RequestErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mc := serviceMonitorMemcached(tt.monitoring)
-			r := newTestReconcilerWithMonitoring(interceptor.NewClient(newFakeClientWithMonitoring(mc), tt.funcs))
+			objs := []client.Object{mc}
+			if tt.stored {
+				objs = append(objs, controlled(t, mc, &monitoringv1.ServiceMonitor{
+					ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
+				}))
+			}
+			r := newTestReconcilerWithMonitoring(interceptor.NewClient(newFakeClientWithMonitoring(objs...), tt.funcs))
 
 			missing, err := r.reconcileServiceMonitor(context.Background(), mc)
 			if missing {

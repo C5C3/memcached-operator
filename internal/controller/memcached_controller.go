@@ -226,7 +226,7 @@ func (r *MemcachedReconciler) deleteLegacyDeployment(ctx context.Context, mc *me
 // When autoscaling is disabled, it deletes any existing HPA owned by the CR.
 func (r *MemcachedReconciler) reconcileHPA(ctx context.Context, mc *memcachedv1beta1.Memcached) error {
 	if !mc.IsAutoscalingEnabled() {
-		return r.deleteOwnedResource(ctx, &autoscalingv2.HorizontalPodAutoscaler{
+		return r.deleteOwnedResource(ctx, mc, &autoscalingv2.HorizontalPodAutoscaler{
 			ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
 		}, "HorizontalPodAutoscaler")
 	}
@@ -266,7 +266,7 @@ func (r *MemcachedReconciler) reconcileService(ctx context.Context, mc *memcache
 // When PDB is disabled, it deletes any existing PDB owned by the CR.
 func (r *MemcachedReconciler) reconcilePDB(ctx context.Context, mc *memcachedv1beta1.Memcached) error {
 	if !mc.IsPDBEnabled() {
-		return r.deleteOwnedResource(ctx, &policyv1.PodDisruptionBudget{
+		return r.deleteOwnedResource(ctx, mc, &policyv1.PodDisruptionBudget{
 			ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
 		}, "PodDisruptionBudget")
 	}
@@ -301,7 +301,7 @@ func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *m
 		return true, nil
 	}
 	if !mc.IsServiceMonitorEnabled() {
-		return false, r.deleteOwnedResource(ctx, &monitoringv1.ServiceMonitor{
+		return false, r.deleteOwnedResource(ctx, mc, &monitoringv1.ServiceMonitor{
 			ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
 		}, "ServiceMonitor")
 	}
@@ -324,7 +324,7 @@ func (r *MemcachedReconciler) reconcileServiceMonitor(ctx context.Context, mc *m
 // When NetworkPolicy is disabled, it deletes any existing NetworkPolicy owned by the CR.
 func (r *MemcachedReconciler) reconcileNetworkPolicy(ctx context.Context, mc *memcachedv1beta1.Memcached) error {
 	if !mc.IsNetworkPolicyEnabled() {
-		return r.deleteOwnedResource(ctx, &networkingv1.NetworkPolicy{
+		return r.deleteOwnedResource(ctx, mc, &networkingv1.NetworkPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: mc.Name, Namespace: mc.Namespace},
 		}, "NetworkPolicy")
 	}

@@ -167,17 +167,37 @@ func (r *MemcachedReconciler) updateLive(
 	return controllerutil.OperationResultUpdated, nil
 }
 
-// deleteOwnedResource deletes a resource if it exists, ignoring NotFound errors.
-// This is used to clean up optional resources (PDB, ServiceMonitor, NetworkPolicy)
-// when their feature is disabled in the CR spec.
-func (r *MemcachedReconciler) deleteOwnedResource(ctx context.Context, obj client.Object, resourceKind string) error {
+// deleteOwnedResource deletes obj when it exists and mc controls it. It cleans up the
+// optional resources (HPA, PDB, ServiceMonitor, NetworkPolicy) whose feature is
+// disabled in the CR spec. An object of that name that mc does not control is left
+// alone without an event, because mc needs nothing under that name.
+//
+// The read goes through the cache, so an object without the managed-by label is not
+// found and stays. The UID precondition covers a stale cache: an object that replaced
+// the one that was read is not deleted, and the API server answers 409 Conflict.
+func (r *MemcachedReconciler) deleteOwnedResource(ctx context.Context, mc *memcachedv1beta1.Memcached, obj client.Object, resourceKind string) error {
 	logger := log.FromContext(ctx)
-	if err := r.Delete(ctx, obj); err != nil {
+
+	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("fetching %s: %w", resourceKind, err)
+	}
+
+	if !metav1.IsControlledBy(obj, mc) {
+		logger.V(1).Info("Skipping resource not controlled by this Memcached", "kind", resourceKind, "name", obj.GetName())
+		return nil
+	}
+
+	uid := obj.GetUID()
+	if err := r.Delete(ctx, obj, client.Preconditions{UID: &uid}); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
 		return fmt.Errorf("deleting %s: %w", resourceKind, err)
 	}
+
 	logger.Info("Resource deleted", "kind", resourceKind, "name", obj.GetName())
 	return nil
 }
