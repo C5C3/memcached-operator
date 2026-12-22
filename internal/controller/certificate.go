@@ -99,8 +99,8 @@ func constructCertificate(mc *memcachedv1beta1.Memcached, cert *unstructured.Uns
 // spec.security.tls.issuerRef is set and TLS is enabled, and deletes a Certificate of
 // that name that mc controls otherwise. It returns certManagerMissing true when mc needs
 // a Certificate but the operator found no Certificate API at startup; it touches no
-// Certificate then. A Certificate of that name that mc does not control is never
-// adopted: reconcileCertificate emits a Warning event and returns an error.
+// Certificate then. reconcileResource refuses a Certificate of that name that mc does
+// not control.
 func (r *MemcachedReconciler) reconcileCertificate(ctx context.Context, mc *memcachedv1beta1.Memcached) (certManagerMissing bool, err error) {
 	if !r.CertManagerAvailable {
 		return mc.IsTLSIssuerEnabled(), nil
@@ -115,14 +115,6 @@ func (r *MemcachedReconciler) reconcileCertificate(ctx context.Context, mc *memc
 	cert.SetNamespace(mc.Namespace)
 
 	_, err = r.reconcileResource(ctx, mc, cert, func() error {
-		if cert.GetResourceVersion() != "" && !metav1.IsControlledBy(cert, mc) {
-			if r.Recorder != nil {
-				r.Recorder.Eventf(mc, nil, corev1.EventTypeWarning, "AlreadyExists", "Reconcile",
-					"%s %s exists and is not controlled by this Memcached; not adopting it", certificateKind, cert.GetName())
-			}
-			return fmt.Errorf("%s %s/%s exists and is not controlled by Memcached %s",
-				certificateKind, cert.GetNamespace(), cert.GetName(), mc.Name)
-		}
 		return constructCertificate(mc, cert)
 	}, certificateKind)
 	return false, err

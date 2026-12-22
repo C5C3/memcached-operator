@@ -22,6 +22,14 @@ import (
 // resource version conflict errors before giving up.
 const maxConflictRetries = 5
 
+// notControlledError reports an object that carries the name of an object mc needs,
+// while mc is not its controller.
+type notControlledError struct{ kind, namespace, name, memcached string }
+
+func (e *notControlledError) Error() string {
+	return fmt.Sprintf("%s %s/%s exists but is not controlled by Memcached %s", e.kind, e.namespace, e.name, e.memcached)
+}
+
 // reconcileResource performs an idempotent create-or-update for the given
 // Kubernetes resource. It sets a controller owner reference to the Memcached CR
 // and retries on resource version conflict errors (HTTP 409 Conflict) up to
@@ -33,10 +41,14 @@ const maxConflictRetries = 5
 // resourceKind is used for log messages and error wrapping (e.g. "StatefulSet",
 // "Service").
 //
+// An existing object is written to only when mc is its controller, whatever labels
+// it carries. Otherwise reconcileResource leaves it alone and returns an error that
+// wraps a *notControlledError.
+//
 // The cache holds only objects with the managed-by label. When the create fails
 // with AlreadyExists, the object exists but the cache cannot see it: its label
 // was removed, it belongs to someone else, or the cache lags behind. updateLive
-// then reads it from the API server and updates it only if mc controls it.
+// then reads it from the API server and applies the same ownership check.
 func (r *MemcachedReconciler) reconcileResource(
 	ctx context.Context,
 	mc *memcachedv1beta1.Memcached,
@@ -47,6 +59,10 @@ func (r *MemcachedReconciler) reconcileResource(
 	logger := log.FromContext(ctx)
 
 	mutateWithOwner := func() error {
+		// Only an object that was read carries a resourceVersion.
+		if obj.GetResourceVersion() != "" && !metav1.IsControlledBy(obj, mc) {
+			return r.refuseAdoption(mc, obj, resourceKind)
+		}
 		if err := mutate(); err != nil {
 			return err
 		}
@@ -91,11 +107,22 @@ func (r *MemcachedReconciler) reconcileResource(
 	)
 }
 
+// refuseAdoption emits a Warning event for obj, an existing object that mc does not
+// control, and returns a *notControlledError. The event names obj as its related
+// object, because the recorder merges events that differ only in their note.
+func (r *MemcachedReconciler) refuseAdoption(mc *memcachedv1beta1.Memcached, obj client.Object, resourceKind string) error {
+	if r.Recorder != nil {
+		r.Recorder.Eventf(mc, obj, corev1.EventTypeWarning, "AlreadyExists", "Reconcile",
+			"%s %s exists and is not controlled by this Memcached; not adopting it", resourceKind, obj.GetName())
+	}
+	return &notControlledError{kind: resourceKind, namespace: obj.GetNamespace(), name: obj.GetName(), memcached: mc.Name}
+}
+
 // updateLive handles a create of obj that failed with createErr, an AlreadyExists
 // error. It reads the object from the API server and, when mc controls it, applies
 // mutate and updates it if anything changed. The update restores the managed-by
 // label, so the object re-enters the cache. An object mc does not control is left
-// alone: updateLive emits a Warning event and returns an error that wraps createErr.
+// alone: updateLive returns the error of refuseAdoption, joined with createErr.
 func (r *MemcachedReconciler) updateLive(
 	ctx context.Context,
 	mc *memcachedv1beta1.Memcached,
@@ -118,12 +145,7 @@ func (r *MemcachedReconciler) updateLive(
 	}
 
 	if !metav1.IsControlledBy(live, mc) {
-		if r.Recorder != nil {
-			r.Recorder.Eventf(mc, nil, corev1.EventTypeWarning, "AlreadyExists", "Reconcile",
-				"%s %s exists and is not controlled by this Memcached; not adopting it", resourceKind, obj.GetName())
-		}
-		return controllerutil.OperationResultNone, fmt.Errorf("%s %s/%s exists but is not controlled by Memcached %s: %w",
-			resourceKind, obj.GetNamespace(), obj.GetName(), mc.Name, createErr)
+		return controllerutil.OperationResultNone, fmt.Errorf("%w: %w", r.refuseAdoption(mc, live, resourceKind), createErr)
 	}
 
 	// The caller's mutate closure writes to obj, so obj takes the live state.

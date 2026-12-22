@@ -497,14 +497,14 @@ func TestFetchReferencedSecrets_ReadErrorIsReturned(t *testing.T) {
 func TestReconcileStatefulSet_SecretReadErrorLeavesStatefulSetUntouched(t *testing.T) {
 	mc := saslMemcached(testSASLSecretName)
 	mc.UID = testOwnerUID
-	stored := &appsv1.StatefulSet{
+	stored := controlled(t, mc, &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: statefulSetName(mc.Name), Namespace: mc.Namespace},
 		Spec: appsv1.StatefulSetSpec{
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{AnnotationSecretHash: testSecretHash}},
 			},
 		},
-	}
+	})
 	c := newFakeClient(mc, stored)
 	before := &appsv1.StatefulSet{}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(stored), before); err != nil {

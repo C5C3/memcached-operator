@@ -407,10 +407,10 @@ func TestReconcileCertificate_RefusesUncontrolledCertificate(t *testing.T) {
 	r.CertManagerAvailable = true
 
 	_, err := r.reconcileCertificate(context.Background(), mc)
-	if err == nil || !strings.Contains(err.Error(), "exists and is not controlled by Memcached") {
-		t.Fatalf("expected an %q error, got %v", "exists and is not controlled by Memcached", err)
+	if err == nil || !strings.Contains(err.Error(), "exists but is not controlled by Memcached") {
+		t.Fatalf("expected an %q error, got %v", "exists but is not controlled by Memcached", err)
 	}
-	if want := "reconciling Certificate: Certificate default/cache-tls exists and is not controlled by Memcached cache"; err.Error() != want {
+	if want := "reconciling Certificate: Certificate default/cache-tls exists but is not controlled by Memcached cache"; err.Error() != want {
 		t.Errorf("error = %q, want %q", err.Error(), want)
 	}
 	want := "Warning AlreadyExists Certificate cache-tls exists and is not controlled by this Memcached; not adopting it"
