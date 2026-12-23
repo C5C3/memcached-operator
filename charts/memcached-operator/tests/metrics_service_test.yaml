@@ -1,0 +1,162 @@
+---
+suite: Metrics Service template
+templates:
+  - templates/metrics-service.yaml
+  - templates/servicemonitor.yaml
+  - templates/deployment.yaml
+  - templates/webhook/service.yaml
+release:
+  name: test-release
+  namespace: test-ns
+chart:
+  appVersion: "0.8.0"
+  version: "0.8.0"
+tests:
+  # ====================================================================
+  # Suite 1: Unconditional rendering
+  # ====================================================================
+
+  - it: should render one document with defaults
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: templates/metrics-service.yaml
+
+  - it: should render when webhook.enabled is false
+    set:
+      webhook.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: templates/metrics-service.yaml
+
+  # ====================================================================
+  # Suite 2: Kind and API version
+  # ====================================================================
+
+  - it: should render correct kind and apiVersion
+    asserts:
+      - isKind:
+          of: Service
+        template: templates/metrics-service.yaml
+      - isAPIVersion:
+          of: v1
+        template: templates/metrics-service.yaml
+
+  # ====================================================================
+  # Suite 3: Metadata
+  # ====================================================================
+
+  - it: should set name using metricsServiceName helper
+    asserts:
+      - equal:
+          path: metadata.name
+          value: test-release-memcached-operator-metrics
+        template: templates/metrics-service.yaml
+
+  - it: should set namespace to release namespace
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: test-ns
+        template: templates/metrics-service.yaml
+
+  # The webhook Service name loses its suffix at this length. The metrics
+  # Service name must keep its own, or both Services get the same name.
+  - it: should not share its name with the webhook Service at 63 characters
+    set:
+      fullnameOverride: the-fullname-override-is-exactly-sixty-three-characters-in-size
+    asserts:
+      - equal:
+          path: metadata.name
+          value: the-fullname-override-is-exactly-sixty-three-characters-metrics
+        template: templates/metrics-service.yaml
+      - equal:
+          path: metadata.name
+          value: the-fullname-override-is-exactly-sixty-three-characters-in-size
+        template: templates/webhook/service.yaml
+
+  # ====================================================================
+  # Suite 4: Labels
+  # ====================================================================
+
+  - it: should include all standard labels and control-plane
+    asserts:
+      - exists:
+          path: metadata.labels["helm.sh/chart"]
+        template: templates/metrics-service.yaml
+      - exists:
+          path: metadata.labels["app.kubernetes.io/name"]
+        template: templates/metrics-service.yaml
+      - exists:
+          path: metadata.labels["app.kubernetes.io/instance"]
+        template: templates/metrics-service.yaml
+      - exists:
+          path: metadata.labels["app.kubernetes.io/version"]
+        template: templates/metrics-service.yaml
+      - equal:
+          path: metadata.labels["app.kubernetes.io/managed-by"]
+          value: Helm
+        template: templates/metrics-service.yaml
+      - equal:
+          path: metadata.labels.control-plane
+          value: controller-manager
+        template: templates/metrics-service.yaml
+
+  # ====================================================================
+  # Suite 5: Port configuration
+  # ====================================================================
+
+  - it: should expose port 8443 named metrics
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - name: metrics
+              port: 8443
+              protocol: TCP
+              targetPort: 8443
+        template: templates/metrics-service.yaml
+
+  # ====================================================================
+  # Suite 6: Selectors on both sides of the Service. The anchors hold the
+  # two templates of each test to the same value.
+  # ====================================================================
+
+  - it: should carry the labels and the port name the ServiceMonitor selects
+    set:
+      serviceMonitor.enabled: true
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value: &monitorSelector
+            app.kubernetes.io/name: memcached-operator
+            app.kubernetes.io/instance: test-release
+            control-plane: controller-manager
+        template: templates/servicemonitor.yaml
+      - isSubset:
+          path: metadata.labels
+          content: *monitorSelector
+        template: templates/metrics-service.yaml
+      - equal:
+          path: spec.endpoints[0].port
+          value: &portName metrics
+        template: templates/servicemonitor.yaml
+      - equal:
+          path: spec.ports[0].name
+          value: *portName
+        template: templates/metrics-service.yaml
+
+  - it: should select the manager pods
+    asserts:
+      - equal:
+          path: spec.selector
+          value: &serviceSelector
+            app.kubernetes.io/name: memcached-operator
+            app.kubernetes.io/instance: test-release
+            control-plane: controller-manager
+        template: templates/metrics-service.yaml
+      - isSubset:
+          path: spec.template.metadata.labels
+          content: *serviceSelector
+        template: templates/deployment.yaml

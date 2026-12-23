@@ -31,6 +31,16 @@ Create the name of the webhook service.
 {{- end }}
 
 {{/*
+Create the name of the metrics service.
+Shortens the fullname, not the suffix. The webhook service name loses its suffix
+when the fullname has 62 or 63 characters, and both services would get the same
+name if this one lost its suffix too.
+*/}}
+{{- define "memcached-operator.metricsServiceName" -}}
+{{- printf "%s-metrics" (include "memcached-operator.fullname" . | trunc 55 | trimSuffix "-") }}
+{{- end }}
+
+{{/*
 Create the name of the webhook certificate.
 */}}
 {{- define "memcached-operator.webhookCertName" -}}
