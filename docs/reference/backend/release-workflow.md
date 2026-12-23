@@ -90,8 +90,8 @@ Runs after `release-image` succeeds. This job:
 
 1. **Generates `install.yaml`** using `make build-installer` with the release
    image reference (`ghcr.io/c5c3/memcached-operator:v1.2.3`). This file
-   contains all Kubernetes manifests (CRDs, RBAC, Deployment, webhooks,
-   cert-manager resources) in a single file.
+   contains all Kubernetes manifests (CRDs, RBAC, Deployment, Services,
+   webhooks, cert-manager resources) in a single file.
 
 2. **Copies the CRD manifest** (`memcached.c5c3.io_memcacheds.yaml`) for users
    who want to install only the CRD without the operator.
@@ -125,6 +125,7 @@ A single-file manifest that installs the complete operator stack:
 - Namespace (`memcached-operator-system`)
 - ServiceAccount, ClusterRole, ClusterRoleBinding (RBAC)
 - Deployment (controller manager with the release image)
+- Services for the webhooks and for the operator metrics
 - Webhook configurations (mutating + validating)
 - cert-manager Certificate and Issuer
 

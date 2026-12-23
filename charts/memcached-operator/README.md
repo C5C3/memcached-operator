@@ -69,6 +69,8 @@ helm install memcached-operator oci://ghcr.io/c5c3/charts/memcached-operator \
 
 See [values.yaml](values.yaml) for the full list of configurable values.
 
+The chart always creates a Service for the operator's own metrics on port 8443. `serviceMonitor.enabled=true` adds the ServiceMonitor that selects it. [Scrape operator metrics](https://github.com/c5c3/memcached-operator/blob/main/docs/how-to/installation.md#scrape-operator-metrics) describes the label and the permission that Prometheus needs.
+
 ## Upgrading
 
 ### Back up Memcached custom resources

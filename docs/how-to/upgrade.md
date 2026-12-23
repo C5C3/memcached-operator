@@ -734,6 +734,57 @@ features on its first pass, whoever created them. It also takes over same-named
 objects that carry the operator's labels but have no controller. Rename the
 objects you want to keep before you roll back.
 
+## Upgrading to the operator metrics Service
+
+Up to v0.8.0 the ServiceMonitor for the operator's own metrics found nothing to
+scrape, because no Service led to the metrics port. Releases after v0.8.0 add one
+ClusterIP Service, with Helm as well as with `install.yaml` and `make deploy`.
+Memcached pods do not restart for this change, and the CRD and all RBAC rules stay
+the same.
+
+[Scrape operator metrics](installation.md#scrape-operator-metrics) describes how
+to turn the ServiceMonitor on.
+
+### Helm releases with the ServiceMonitor get their first target
+
+A release that already sets `serviceMonitor.enabled=true` gets its first target
+with this upgrade, provided that Prometheus selects the ServiceMonitor. Prometheus
+shows the target as down with `403 Forbidden` until its ServiceAccount may read
+`/metrics` (see [Allow the scrape](installation.md#allow-the-scrape)).
+
+### Your own Service or ServiceMonitor
+
+The Service of the chart is named `<fullname>-metrics`, where `<fullname>` is the
+name of the operator Deployment. If you created a Service with that name by hand,
+`helm upgrade` stops with `invalid ownership metadata`.
+Delete that Service and run the upgrade again. To let Helm take the Service over
+instead, add `--take-ownership` (Helm 3.17 or later). For a release that Helm 4
+installed, add `--force-conflicts` as well.
+
+A Service or a ServiceMonitor that you created under another name can stay as long
+as Prometheus scrapes each operator pod only once. The new Service can add a second
+target, for example when your ServiceMonitor selects the label
+`control-plane: controller-manager`, which the new Service also has. To switch to
+the ServiceMonitor of the operator, turn it on first, then delete your own Service
+and ServiceMonitor.
+
+### Overlays that include config/prometheus
+
+`config/prometheus` now sets the namespace `memcached-operator-system` and the
+name prefix `memcached-operator-`. In your own overlay, the name of the
+ServiceMonitor gets that prefix, and a `namePrefix` of the overlay is added in
+front of it. A `namespace` in the overlay still wins. `kubectl apply` does not
+remove the ServiceMonitor with the previous name, so delete it.
+
+### Rolling back with kubectl leaves the Service in place
+
+`helm rollback` removes the Service. Applying the previous `install.yaml`, or
+running `make deploy` from the previous version, does not. Delete it by hand:
+
+```bash
+kubectl delete service -n memcached-operator-system memcached-operator-controller-manager-metrics-service
+```
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may

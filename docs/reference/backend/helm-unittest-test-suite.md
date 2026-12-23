@@ -71,6 +71,7 @@ charts/memcached-operator/tests/
 ├── rbac_clusterrole_test.yaml             # ClusterRole + ClusterRoleBinding
 ├── rbac_leader_election_test.yaml         # Leader-election Role + RoleBinding
 ├── rbac_metrics_test.yaml                 # Metrics auth roles (3 documents)
+├── metrics_service_test.yaml              # Metrics Service
 ├── webhook_service_test.yaml              # Webhook Service
 ├── webhook_mutating_test.yaml             # MutatingWebhookConfiguration
 ├── webhook_validating_test.yaml           # ValidatingWebhookConfiguration
@@ -95,6 +96,7 @@ Each template has a dedicated test file for isolated testing:
 | `rbac_clusterrole_test.yaml`        | `templates/rbac/clusterrole.yaml`                       | 2 (ClusterRole + ClusterRoleBinding)      |
 | `rbac_leader_election_test.yaml`    | `templates/rbac/leader-election-role.yaml`              | 2 (Role + RoleBinding)                    |
 | `rbac_metrics_test.yaml`            | `templates/rbac/metrics-role.yaml`                      | 3 (2 ClusterRoles + 1 ClusterRoleBinding) |
+| `metrics_service_test.yaml`         | `templates/metrics-service.yaml`                        | 1                                         |
 | `webhook_service_test.yaml`         | `templates/webhook/service.yaml`                        | 1                                         |
 | `webhook_mutating_test.yaml`        | `templates/webhook/mutatingwebhookconfiguration.yaml`   | 1                                         |
 | `webhook_validating_test.yaml`      | `templates/webhook/validatingwebhookconfiguration.yaml` | 1                                         |
@@ -105,7 +107,7 @@ Each template has a dedicated test file for isolated testing:
 | `crd_template_test.yaml`            | `templates/crd-template.yaml`                           | 0 or 1                                    |
 | `helpers_test.yaml`                 | `templates/crd-template.yaml`, `templates/NOTES.txt`    | proxy                                     |
 | `chart_metadata_test.yaml`          | `templates/NOTES.txt`                                   | raw text                                  |
-| `integration_test.yaml`             | All 13 template files simultaneously                    | 15 total                                  |
+| `integration_test.yaml`             | All 14 template files simultaneously                    | 16 total                                  |
 
 ---
 
@@ -437,21 +439,37 @@ Validates post-install notes reflect toggle states:
 
 ### 16. Integration Tests (`integration_test.yaml`)
 
-Renders all 13 template files simultaneously to validate cross-template
+Renders all 14 template files simultaneously to validate cross-template
 consistency:
 
-| Test                            | Assertion                                                                                                                                    |
-|---------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
-| Default resource count          | 15 total: SA=1, Deployment=1, ClusterRole=2, LeaderElection=2, Metrics=3, NetworkPolicy=1, Webhook=3, CertManager=2, ServiceMonitor=0, CRD=0 |
-| `rbac.create=false`             | 7 RBAC documents suppressed, others unchanged                                                                                                |
-| `serviceAccount.create=false`   | SA suppressed, Deployment serviceAccountName=`default`                                                                                       |
-| `webhook.enabled=false`         | 5 webhook+certmanager documents suppressed; webhook port removed from Deployment and NetworkPolicy                                           |
-| `certmanager.enabled=false`     | 2 certmanager documents suppressed, webhooks still render                                                                                    |
-| `serviceMonitor.enabled=true`   | 1 ServiceMonitor added                                                                                                                       |
-| `crds.managedByHelm=true`       | 1 CRD added                                                                                                                                  |
-| fullnameOverride propagation    | Verified on all resource names (Deployment, SA, all RBAC, webhook Service, webhook configs, certmanager, ServiceMonitor, NetworkPolicy)      |
-| serviceAccount.name propagation | Verified on SA, Deployment, all binding subjects                                                                                             |
-| Cross-references                | Webhook configs reference correct service name; cert-manager annotation references correct certificate name with fullnameOverride            |
+| Test                            | Assertion                                                                                                                                                      |
+|---------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Default resource count          | 16 total: SA=1, Deployment=1, ClusterRole=2, LeaderElection=2, Metrics=3, NetworkPolicy=1, MetricsService=1, Webhook=3, CertManager=2, ServiceMonitor=0, CRD=0 |
+| `rbac.create=false`             | 7 RBAC documents suppressed, others unchanged                                                                                                                  |
+| `serviceAccount.create=false`   | SA suppressed, Deployment serviceAccountName=`default`                                                                                                         |
+| `webhook.enabled=false`         | 5 webhook+certmanager documents suppressed; webhook port removed from Deployment and NetworkPolicy                                                             |
+| `certmanager.enabled=false`     | 2 certmanager documents suppressed, webhooks still render                                                                                                      |
+| `serviceMonitor.enabled=true`   | 1 ServiceMonitor added                                                                                                                                         |
+| `crds.managedByHelm=true`       | 1 CRD added                                                                                                                                                    |
+| fullnameOverride propagation    | Verified on all resource names (Deployment, SA, all RBAC, webhook Service, metrics Service, webhook configs, certmanager, ServiceMonitor, NetworkPolicy)       |
+| serviceAccount.name propagation | Verified on SA, Deployment, all binding subjects                                                                                                               |
+| Cross-references                | Webhook configs reference correct service name; cert-manager annotation references correct certificate name with fullnameOverride                              |
+
+### 17. Metrics Service (`metrics_service_test.yaml`)
+
+The Service has no toggle. The suite also lists the templates on both sides of it,
+the ServiceMonitor and the Deployment, and the webhook Service:
+
+| Test                                 | Assertion                                                                                   |
+|--------------------------------------|---------------------------------------------------------------------------------------------|
+| Defaults and `webhook.enabled=false` | 1 document                                                                                  |
+| Name                                 | `<fullname>-metrics`; differs from the webhook Service name for a fullname of 63 characters |
+| Port                                 | 8443 named `metrics`, targeting 8443                                                        |
+| Labels and port name                 | Equal to what the ServiceMonitor selects                                                    |
+| Selector                             | Matches the pod labels of the Deployment                                                    |
+
+The last two tests set a YAML anchor in the assertion on one template and use it in the
+assertion on the other. Changing one side alone fails the test.
 
 ---
 
@@ -459,17 +477,17 @@ consistency:
 
 Shows which test files verify each `values.yaml` toggle:
 
-| Toggle                   | Test Files                                                                                                                                                                                                                                                        |
-|--------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `webhook.enabled`        | `deployment_test` (ports/volumes), `webhook_service_test`, `webhook_mutating_test`, `webhook_validating_test`, `certmanager_certificate_test`, `certmanager_issuer_test`, `networkpolicy_test` (ingress ports), `chart_metadata_test` (NOTES), `integration_test` |
-| `certmanager.enabled`    | `webhook_mutating_test` (annotation), `webhook_validating_test` (annotation), `certmanager_certificate_test`, `certmanager_issuer_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                        |
-| `serviceMonitor.enabled` | `servicemonitor_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                                                                          |
-| `networkPolicy.enabled`  | `networkpolicy_test`, `integration_test`                                                                                                                                                                                                                          |
-| `rbac.create`            | `rbac_clusterrole_test`, `rbac_leader_election_test`, `rbac_metrics_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                      |
-| `leaderElection.enabled` | `deployment_test` (args), `rbac_leader_election_test`                                                                                                                                                                                                             |
-| `logLevel`               | `deployment_test` (args)                                                                                                                                                                                                                                          |
-| `serviceAccount.create`  | `serviceaccount_test`, `integration_test`                                                                                                                                                                                                                         |
-| `crds.managedByHelm`     | `crd_template_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                                                                            |
+| Toggle                   | Test Files                                                                                                                                                                                                                                                                                                |
+|--------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `webhook.enabled`        | `deployment_test` (ports/volumes), `metrics_service_test` (still renders), `webhook_service_test`, `webhook_mutating_test`, `webhook_validating_test`, `certmanager_certificate_test`, `certmanager_issuer_test`, `networkpolicy_test` (ingress ports), `chart_metadata_test` (NOTES), `integration_test` |
+| `certmanager.enabled`    | `webhook_mutating_test` (annotation), `webhook_validating_test` (annotation), `certmanager_certificate_test`, `certmanager_issuer_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                |
+| `serviceMonitor.enabled` | `servicemonitor_test`, `metrics_service_test` (matching Service), `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                                                                       |
+| `networkPolicy.enabled`  | `networkpolicy_test`, `integration_test`                                                                                                                                                                                                                                                                  |
+| `rbac.create`            | `rbac_clusterrole_test`, `rbac_leader_election_test`, `rbac_metrics_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                                                              |
+| `leaderElection.enabled` | `deployment_test` (args), `rbac_leader_election_test`                                                                                                                                                                                                                                                     |
+| `logLevel`               | `deployment_test` (args)                                                                                                                                                                                                                                                                                  |
+| `serviceAccount.create`  | `serviceaccount_test`, `integration_test`                                                                                                                                                                                                                                                                 |
+| `crds.managedByHelm`     | `crd_template_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                                                                                                                    |
 
 ---
 
