@@ -22,6 +22,7 @@ resources:
   - ../manager
   - ../webhook
   - ../certmanager
+  - metrics_service.yaml
 
 patches:
   - path: manager_metrics_patch.yaml
