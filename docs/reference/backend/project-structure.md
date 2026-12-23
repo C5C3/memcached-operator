@@ -27,7 +27,8 @@ memcached-operator/
 │   │   └── kustomization.yaml
 │   ├── default/
 │   │   ├── kustomization.yaml         # Aggregates crd + rbac + manager
-│   │   └── manager_metrics_patch.yaml # Metrics endpoint configuration
+│   │   ├── manager_metrics_patch.yaml # Metrics endpoint configuration
+│   │   └── metrics_service.yaml       # Service for the metrics endpoint
 │   ├── manager/
 │   │   ├── manager.yaml               # Controller manager Deployment
 │   │   └── kustomization.yaml

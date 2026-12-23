@@ -62,26 +62,53 @@ Required RBAC resources:
 
 ### Operator ServiceMonitor
 
-The operator itself is scraped via a ServiceMonitor defined in
-`config/prometheus/monitor.yaml`:
+Prometheus scrapes the operator through a Service and a ServiceMonitor. Every
+installation has the Service. The ServiceMonitor is off by default:
+
+| Property                   | Kustomize (`install.yaml`, `make deploy`)               | Helm chart                       |
+|----------------------------|---------------------------------------------------------|----------------------------------|
+| Service                    | `memcached-operator-controller-manager-metrics-service` | `<fullname>-metrics`             |
+| Service manifest           | `config/default/metrics_service.yaml`                   | `templates/metrics-service.yaml` |
+| Service port               | 8443, named `https`                                     | 8443, named `metrics`            |
+| ServiceMonitor             | `memcached-operator-controller-manager-metrics-monitor` | `<fullname>-metrics`             |
+| ServiceMonitor manifest    | `config/prometheus/monitor.yaml`                        | `templates/servicemonitor.yaml`  |
+| Turn on the ServiceMonitor | `kubectl apply -k config/prometheus`                    | `serviceMonitor.enabled=true`    |
+
+For the name of its Service, the chart cuts the fullname to 55 characters.
+
+A ServiceMonitor finds the Service by its labels and the port by its name. Each
+path has a test that fails when the two sides no longer match:
+`TestKustomizeBuildPrometheus_MonitorSelectsMetricsService` in
+`internal/controller/kustomize_build_test.go`, and `metrics_service_test.yaml` in
+the chart.
+
+`kustomize build config/prometheus` produces:
 
 ```yaml
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: controller-manager-metrics-monitor
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: memcached-operator
+    control-plane: controller-manager
+  name: memcached-operator-controller-manager-metrics-monitor
+  namespace: memcached-operator-system
 spec:
   endpoints:
-    - path: /metrics
+    - bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      path: /metrics
       port: https
       scheme: https
-      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
       tlsConfig:
         insecureSkipVerify: true
   selector:
     matchLabels:
       control-plane: controller-manager
 ```
+
+The label and the permission that Prometheus needs are described in
+[Scrape operator metrics](../../how-to/installation.md#scrape-operator-metrics).
 
 ---
 

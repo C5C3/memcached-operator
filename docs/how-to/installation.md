@@ -157,13 +157,17 @@ helm install memcached-operator oci://ghcr.io/c5c3/charts/memcached-operator \
   --set serviceMonitor.enabled=true
 ```
 
+What `serviceMonitor.enabled=true` needs from the release and from your
+Prometheus is described in [Scrape operator metrics](#scrape-operator-metrics).
+
 See the [chart README](https://github.com/c5c3/memcached-operator/blob/main/charts/memcached-operator/README.md)
 for the full list of configurable values.
 
 ### Option B: From a GitHub Release
 
 Each release includes a ready-to-use `install.yaml` that contains all resources
-(CRDs, RBAC, Deployment, webhooks, cert-manager resources) in a single file:
+(CRDs, RBAC, Deployment, Services, webhooks, cert-manager resources) in a single
+file:
 
 ```bash
 kubectl apply -f https://github.com/c5c3/memcached-operator/releases/download/v0.8.0/install.yaml
@@ -193,6 +197,7 @@ prefix:
 - CRD definitions
 - RBAC resources: ClusterRole, ClusterRoleBinding, ServiceAccount
 - Operator Deployment with the controller manager
+- Services for the webhooks and for the operator metrics
 - Webhook configurations (MutatingWebhookConfiguration,
   ValidatingWebhookConfiguration)
 - cert-manager Certificate and Issuer for webhook TLS
@@ -244,6 +249,90 @@ kubectl logs -n memcached-operator-system deployment/memcached-operator-controll
 Look for successful startup messages and confirm there are no error-level log
 entries. The operator exposes health probes on port 8081 (`/healthz` and
 `/readyz`) and serves metrics on port 8443 (`/metrics`).
+
+### Scrape operator metrics
+
+The operator serves metrics about its own work over HTTPS on port 8443 (see
+[Operator Metrics Server](../reference/backend/operator-metrics-server.md)).
+Releases after v0.8.0 install a Service in front of that port. A ServiceMonitor
+makes a Prometheus Operator scrape it. The ServiceMonitor is off by default, and
+with v0.8.0 or older it finds no Service.
+
+#### Turn on the ServiceMonitor
+
+The ServiceMonitor needs the
+[Prometheus Operator CRDs](#install-prometheus-operator-crds-optional).
+
+With Helm, add this value to the `helm install` or `helm upgrade` command:
+
+```bash
+--set serviceMonitor.enabled=true
+```
+
+After an install from `install.yaml` or with `make deploy`, apply the
+ServiceMonitor separately. Replace `<version>` with the tag of the installed
+release, including the leading `v`. The command fails for v0.8.0 and older:
+
+```bash
+kubectl apply -k "https://github.com/c5c3/memcached-operator//config/prometheus?ref=<version>"
+```
+
+The command needs `git` on your machine. From a checkout of the repository, run
+`kubectl apply -k config/prometheus` instead.
+
+#### Match the Prometheus selector
+
+A Prometheus uses only the ServiceMonitors that its `serviceMonitorSelector`
+matches. By default, kube-prometheus-stack selects those with the label
+`release: <release>`, where `<release>` is the name of its own Helm release. With
+Helm, set the label in the same command that turns the ServiceMonitor on:
+
+```bash
+--set serviceMonitor.enabled=true \
+--set serviceMonitor.additionalLabels.release=<release>
+```
+
+With `install.yaml` or `make deploy`, label the ServiceMonitor:
+
+```bash
+kubectl label servicemonitor -n memcached-operator-system \
+  memcached-operator-controller-manager-metrics-monitor release=<release>
+```
+
+#### Allow the scrape
+
+Prometheus sends the token of its ServiceAccount with each scrape. The endpoint
+answers 401 to a request without a token, 500 when it cannot verify the token,
+and 403 when the ServiceAccount may not `get` the non-resource URL `/metrics`.
+kube-prometheus-stack grants that permission itself. For any other Prometheus,
+bind the role that comes with the operator to its ServiceAccount:
+
+```bash
+kubectl create clusterrolebinding memcached-operator-metrics-reader \
+  --clusterrole=memcached-operator-metrics-reader \
+  --serviceaccount=<namespace>:<name>
+```
+
+The role has this name in `install.yaml`, with `make deploy`, and in a Helm
+release named `memcached-operator`. In any other Helm release it is
+`<fullname>-metrics-reader`, where `<fullname>` is the name of the operator
+Deployment. After a denied request, a new binding can take up to 30 seconds to
+apply, because the metrics server caches the denial.
+
+With `rbac.create=false` the chart creates neither this role nor
+`<fullname>-metrics-auth-role`, which lets the operator verify tokens. Create and
+bind both yourself. Without the second one, every scrape fails with 500.
+
+#### Check the endpoint
+
+```bash
+kubectl get endpointslices -n memcached-operator-system -l kubernetes.io/service-name=<service>
+```
+
+The output lists port 8443 and the IP address of each operator pod. The Service is
+`memcached-operator-metrics` for a Helm release named `memcached-operator`, and
+`memcached-operator-controller-manager-metrics-service` for `install.yaml` and
+`make deploy`.
 
 ## Create Your First Memcached Instance
 

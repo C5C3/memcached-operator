@@ -36,6 +36,7 @@ config/
 │   ├── kustomization.yaml
 │   ├── manager_metrics_patch.yaml
 │   ├── manager_webhook_patch.yaml
+│   ├── metrics_service.yaml
 │   └── webhookcainjection_patch.yaml
 ├── manager/              # Controller manager Deployment + Namespace
 │   ├── manager.yaml
@@ -181,6 +182,18 @@ Prometheus monitoring integration.
 |----------------|----------------|----------------------------------------------------------------------------------|
 | `monitor.yaml` | ServiceMonitor | Scrapes operator metrics from the `/metrics` endpoint over HTTPS on port `https` |
 
+`config/default/` does not include this directory, because applying a
+ServiceMonitor fails on a cluster without the Prometheus Operator CRDs. Apply it by
+itself, after the operator is installed:
+
+```bash
+kubectl apply -k config/prometheus
+```
+
+`kustomization.yaml` repeats the namespace and the name prefix of
+`config/default/`. Change them in both places. The ServiceMonitor selects the metrics
+Service only in its own namespace.
+
 ### `config/network-policy/`
 
 Network traffic restriction for the operator namespace.
@@ -199,13 +212,14 @@ needed to install the operator.
 
 ### Resources
 
-The overlay references these bases in order:
+The overlay references these bases and one manifest of its own, in order:
 
 1. `../crd` — CRD
 2. `../rbac` — ServiceAccount, Roles, RoleBindings
 3. `../manager` — Namespace, Deployment
 4. `../webhook` — Webhook configurations, Service
 5. `../certmanager` — Issuer, Certificate
+6. `metrics_service.yaml` — Service for the manager's metrics port 8443
 
 ### Namespace and Name Prefix
 
