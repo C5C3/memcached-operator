@@ -7,6 +7,7 @@ templates:
   - templates/rbac/leader-election-role.yaml
   - templates/rbac/metrics-role.yaml
   - templates/networkpolicy.yaml
+  - templates/metrics-service.yaml
   - templates/webhook/service.yaml
   - templates/webhook/mutatingwebhookconfiguration.yaml
   - templates/webhook/validatingwebhookconfiguration.yaml
@@ -24,10 +25,11 @@ tests:
   # ====================================================================
   # Test 1: Default rendering produces correct total resource count
   # SA=1, Deployment=1, clusterrole=2, leader-election=2, metrics=3,
-  # netpol=1, webhook=3, certmanager=2, servicemonitor=0, crd=0 => 15
+  # netpol=1, metrics-service=1, webhook=3, certmanager=2, servicemonitor=0,
+  # crd=0 => 16
   # ====================================================================
 
-  - it: should produce 15 resources with all defaults
+  - it: should produce 16 resources with all defaults
     asserts:
       - hasDocuments:
           count: 1
@@ -47,6 +49,9 @@ tests:
       - hasDocuments:
           count: 1
         template: templates/networkpolicy.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/metrics-service.yaml
       - hasDocuments:
           count: 1
         template: templates/webhook/service.yaml
@@ -98,6 +103,9 @@ tests:
         template: templates/networkpolicy.yaml
       - hasDocuments:
           count: 1
+        template: templates/metrics-service.yaml
+      - hasDocuments:
+          count: 1
         template: templates/webhook/service.yaml
       - hasDocuments:
           count: 1
@@ -145,6 +153,9 @@ tests:
       - hasDocuments:
           count: 1
         template: templates/networkpolicy.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/metrics-service.yaml
       - hasDocuments:
           count: 1
         template: templates/webhook/service.yaml
@@ -351,6 +362,9 @@ tests:
       - hasDocuments:
           count: 1
         template: templates/networkpolicy.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/metrics-service.yaml
 
   - it: should not include webhook port in Deployment when webhook.enabled is false
     set:
@@ -436,6 +450,15 @@ tests:
       - equal:
           path: metadata.name
           value: my-custom-name-webhook
+
+  - it: should propagate fullnameOverride to metrics Service name
+    set:
+      fullnameOverride: my-custom-name
+    template: templates/metrics-service.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: my-custom-name-metrics
 
   - it: should propagate fullnameOverride to MutatingWebhookConfiguration name
     set:
