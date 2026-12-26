@@ -98,12 +98,12 @@ var _ = Describe("RBAC Manifest Verification (REQ-007)", func() {
 			Expect(role.Name).To(Equal("manager-role"))
 		})
 
-		It("should have exactly 12 rules to prevent permission creep", func() {
-			Expect(role.Rules).To(HaveLen(12), "unexpected number of rules; update this test if a new rule is legitimately needed")
+		It("should have exactly 13 rules to prevent permission creep", func() {
+			Expect(role.Rules).To(HaveLen(13), "unexpected number of rules; update this test if a new rule is legitimately needed")
 		})
 	})
 
-	fullCRUDVerbs := []string{"create", "delete", testVerbGet, testVerbList, testVerbPatch, "update", testVerbWatch}
+	fullCRUDVerbs := []string{"create", "delete", testVerbGet, testVerbList, testVerbPatch, testVerbUpdate, testVerbWatch}
 
 	Context("Memcached CR permissions", func() {
 		It("should grant full CRUD on memcacheds", func() {
@@ -115,9 +115,14 @@ var _ = Describe("RBAC Manifest Verification (REQ-007)", func() {
 		It("should grant get, update, patch on memcacheds/status", func() {
 			rule := findRule(role.Rules, "memcached.c5c3.io", "memcacheds/status")
 			Expect(rule).NotTo(BeNil(), "rule for memcacheds/status not found")
-			Expect(sortedVerbs(rule.Verbs)).To(Equal([]string{testVerbGet, testVerbPatch, "update"}))
+			Expect(sortedVerbs(rule.Verbs)).To(Equal([]string{testVerbGet, testVerbPatch, testVerbUpdate}))
 		})
 
+		It("should grant only update on memcacheds/finalizers", func() {
+			rule := findRule(role.Rules, "memcached.c5c3.io", "memcacheds/finalizers")
+			Expect(rule).NotTo(BeNil(), "rule for memcacheds/finalizers not found")
+			Expect(rule.Verbs).To(Equal([]string{testVerbUpdate}))
+		})
 	})
 
 	Context("owned resource permissions", func() {
