@@ -693,7 +693,7 @@ var _ = Describe("Status conditions lifecycle", func() {
 	})
 
 	Context("status with zero replicas", func() {
-		It("should set Available=True, Progressing=False, Degraded=False for 0 replicas", func() {
+		It("should set Available=False, Progressing=False, Degraded=False for 0 replicas", func() {
 			mc := validMemcached(uniqueName("integ-status-zero"))
 			mc.Spec.Replicas = int32Ptr(0)
 			Expect(k8sClient.Create(ctx, mc)).To(Succeed())
@@ -706,7 +706,7 @@ var _ = Describe("Status conditions lifecycle", func() {
 
 			available := findCondition(mc.Status.Conditions, "Available")
 			Expect(available).NotTo(BeNil())
-			Expect(available.Status).To(Equal(metav1.ConditionTrue))
+			Expect(available.Status).To(Equal(metav1.ConditionFalse))
 
 			progressing := findCondition(mc.Status.Conditions, "Progressing")
 			Expect(progressing).NotTo(BeNil())
@@ -747,9 +747,9 @@ var _ = Describe("Status conditions lifecycle", func() {
 
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mc), mc)).To(Succeed())
 
-			// With 0 desired: Available=True, Progressing=False, Degraded=False.
+			// With 0 desired: Available=False, Progressing=False, Degraded=False.
 			available = findCondition(mc.Status.Conditions, "Available")
-			Expect(available.Status).To(Equal(metav1.ConditionTrue))
+			Expect(available.Status).To(Equal(metav1.ConditionFalse))
 			progressing := findCondition(mc.Status.Conditions, "Progressing")
 			Expect(progressing.Status).To(Equal(metav1.ConditionFalse))
 			degraded = findCondition(mc.Status.Conditions, "Degraded")
