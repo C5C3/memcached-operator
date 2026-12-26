@@ -2,6 +2,7 @@
 package controller_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
@@ -18,64 +20,55 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// cachedKustomizeOutput holds the kustomize build output for config/default, computed once in TestMain.
-var cachedKustomizeOutput string
+// Each overlay is rendered once, on first use, so that a missing binary or a broken
+// overlay fails only the tests that read it.
+var (
+	buildDefaultOverlay         = kustomizeBuild("default")
+	buildNamespaceScopedOverlay = kustomizeBuild("namespace-scoped")
+	buildPrometheusOverlay      = kustomizeBuild("prometheus")
+)
 
-// cachedNamespaceScopedOutput holds the kustomize build output for config/namespace-scoped, computed once in TestMain.
-var cachedNamespaceScopedOutput string
+// kustomizeBuild returns a function that renders config/<overlay> with bin/kustomize
+// on its first call and returns the same result on every later one.
+func kustomizeBuild(overlay string) func() (string, error) {
+	return sync.OnceValues(func() (string, error) {
+		_, thisFile, _, ok := runtime.Caller(0)
+		if !ok {
+			return "", errors.New("unable to determine test file location")
+		}
+		root := filepath.Join(filepath.Dir(thisFile), "..", "..")
+		bin := filepath.Join(root, "bin", "kustomize")
+		if _, err := os.Stat(bin); err != nil {
+			return "", fmt.Errorf("kustomize binary not found, run 'make kustomize': %w", err)
+		}
+		out, err := exec.Command(bin, "build", filepath.Join(root, "config", overlay)).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("kustomize build config/%s: %w\n%s", overlay, err, out)
+		}
+		return string(out), nil
+	})
+}
 
-// cachedPrometheusOutput holds the kustomize build output for config/prometheus, computed once in TestMain.
-var cachedPrometheusOutput string
-
-func TestMain(m *testing.M) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		fmt.Fprintln(os.Stderr, "unable to determine test file location")
-		os.Exit(1)
-	}
-	bin := filepath.Join(filepath.Dir(thisFile), "..", "..", "bin", "kustomize")
-	if _, err := os.Stat(bin); err != nil {
-		fmt.Fprintf(os.Stderr, "kustomize binary not found at %s: %v — skipping kustomize tests\n", bin, err)
-		os.Exit(0)
-	}
-	configDir := filepath.Join(filepath.Dir(thisFile), "..", "..", "config", "default")
-	cmd := exec.Command(bin, "build", configDir)
-	out, err := cmd.CombinedOutput()
+// kustomizeOutput returns the output of build and fails the test when there is none.
+func kustomizeOutput(t *testing.T, build func() (string, error)) string {
+	t.Helper()
+	out, err := build()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "kustomize build failed: %v\nOutput:\n%s\n", err, string(out))
-		os.Exit(1)
+		t.Fatal(err)
 	}
-	cachedKustomizeOutput = string(out)
-
-	nsScopedDir := filepath.Join(filepath.Dir(thisFile), "..", "..", "config", "namespace-scoped")
-	nsCmd := exec.Command(bin, "build", nsScopedDir)
-	nsOut, err := nsCmd.CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "kustomize build (namespace-scoped) failed: %v\nOutput:\n%s\n", err, string(nsOut))
-		os.Exit(1)
+	if out == "" {
+		t.Fatal("kustomize build produced empty output")
 	}
-	cachedNamespaceScopedOutput = string(nsOut)
-
-	promDir := filepath.Join(filepath.Dir(thisFile), "..", "..", "config", "prometheus")
-	promCmd := exec.Command(bin, "build", promDir)
-	promOut, err := promCmd.CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "kustomize build (prometheus) failed: %v\nOutput:\n%s\n", err, string(promOut))
-		os.Exit(1)
-	}
-	cachedPrometheusOutput = string(promOut)
-
-	os.Exit(m.Run())
+	return out
 }
 
 func TestKustomizeBuildDefault_SucceedsWithoutErrors(t *testing.T) {
-	// Build success is already validated in TestMain; verify output is non-empty.
-	if cachedKustomizeOutput == "" {
-		t.Fatal("kustomize build produced empty output")
-	}
+	kustomizeOutput(t, buildDefaultOverlay)
 }
 
 func TestKustomizeBuildDefault_IncludesCertManagerResources(t *testing.T) {
+	output := kustomizeOutput(t, buildDefaultOverlay)
+
 	tests := []struct {
 		name    string
 		keyword string
@@ -88,7 +81,7 @@ func TestKustomizeBuildDefault_IncludesCertManagerResources(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if !strings.Contains(cachedKustomizeOutput, tt.keyword) {
+			if !strings.Contains(output, tt.keyword) {
 				t.Errorf("kustomize build output does not contain %q", tt.keyword)
 			}
 		})
@@ -96,7 +89,7 @@ func TestKustomizeBuildDefault_IncludesCertManagerResources(t *testing.T) {
 }
 
 func TestKustomizeBuildDefault_WebhookConfigsHaveCAInjectionAnnotation(t *testing.T) {
-	docs := strings.Split(cachedKustomizeOutput, "\n---\n")
+	docs := strings.Split(kustomizeOutput(t, buildDefaultOverlay), "\n---\n")
 
 	for _, kind := range []string{"MutatingWebhookConfiguration", "ValidatingWebhookConfiguration"} {
 		t.Run(kind, func(t *testing.T) {
@@ -118,7 +111,7 @@ func TestKustomizeBuildDefault_WebhookConfigsHaveCAInjectionAnnotation(t *testin
 }
 
 func TestKustomizeBuildDefault_ManagerHasCertVolumeAndWebhookPort(t *testing.T) {
-	docs := strings.Split(cachedKustomizeOutput, "\n---\n")
+	docs := strings.Split(kustomizeOutput(t, buildDefaultOverlay), "\n---\n")
 
 	for _, doc := range docs {
 		if strings.Contains(doc, "kind: Deployment") && strings.Contains(doc, "controller-manager") {
@@ -149,7 +142,7 @@ func TestKustomizeBuildDefault_ManagerHasCertVolumeAndWebhookPort(t *testing.T) 
 }
 
 func TestKustomizeBuildDefault_WebhookServicePortMapping(t *testing.T) {
-	docs := strings.Split(cachedKustomizeOutput, "\n---\n")
+	docs := strings.Split(kustomizeOutput(t, buildDefaultOverlay), "\n---\n")
 
 	for _, doc := range docs {
 		if strings.Contains(doc, "kind: Service") && strings.Contains(doc, "webhook-service") {
@@ -172,7 +165,7 @@ func TestKustomizeBuildDefault_WebhookServicePortMapping(t *testing.T) {
 // the ServiceMonitor in config/prometheus to the Service in config/default.
 func TestKustomizeBuildPrometheus_MonitorSelectsMetricsService(t *testing.T) {
 	var monitor monitoringv1.ServiceMonitor
-	if err := yaml.Unmarshal([]byte(cachedPrometheusOutput), &monitor); err != nil {
+	if err := yaml.Unmarshal([]byte(kustomizeOutput(t, buildPrometheusOverlay)), &monitor); err != nil {
 		t.Fatalf("cannot unmarshal the config/prometheus output: %v", err)
 	}
 	if len(monitor.Spec.Endpoints) != 1 {
@@ -182,7 +175,7 @@ func TestKustomizeBuildPrometheus_MonitorSelectsMetricsService(t *testing.T) {
 	monitorSelector := labels.SelectorFromSet(monitor.Spec.Selector.MatchLabels)
 	var selected []corev1.Service
 	var deployment appsv1.Deployment
-	for _, doc := range strings.Split(cachedKustomizeOutput, "\n---\n") {
+	for _, doc := range strings.Split(kustomizeOutput(t, buildDefaultOverlay), "\n---\n") {
 		// The newlines keep "kind: ServiceAccount" from matching.
 		if strings.Contains(doc, "\nkind: Service\n") {
 			var service corev1.Service

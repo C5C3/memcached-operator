@@ -5,13 +5,10 @@ import (
 	"testing"
 )
 
-// splitNamespaceScopedDocs splits the cached kustomize output into YAML documents.
+// splitNamespaceScopedDocs splits the config/namespace-scoped output into YAML documents.
 func splitNamespaceScopedDocs(t *testing.T) []string {
 	t.Helper()
-	if cachedNamespaceScopedOutput == "" {
-		t.Fatal("kustomize build produced empty output")
-	}
-	return strings.Split(cachedNamespaceScopedOutput, "\n---\n")
+	return strings.Split(kustomizeOutput(t, buildNamespaceScopedOverlay), "\n---\n")
 }
 
 // findDocByName returns the first YAML document containing "name: <name>\n", or empty string if not found.
