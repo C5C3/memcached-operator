@@ -2,6 +2,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"regexp"
@@ -17,6 +18,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	memcachedv1beta1 "github.com/c5c3/memcached-operator/api/v1beta1"
 )
@@ -771,5 +774,51 @@ func TestMapSecretToMemcached_MultipleCRs(t *testing.T) {
 	}
 	if !names["mc1"] || !names["mc2"] {
 		t.Errorf("expected requests for mc1 and mc2, got %v", requests)
+	}
+}
+
+func TestMapSecretToMemcached_ListErrorIsLogged(t *testing.T) {
+	// The Memcached references the Secret, so only the list error explains an empty result.
+	c := interceptor.NewClient(newFakeClient(saslMemcached(testReferencedSecretName)), interceptor.Funcs{
+		List: func(_ context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
+			return apierrors.NewTimeoutError("cache not synced", 0)
+		},
+	})
+	var buf bytes.Buffer
+	ctx := log.IntoContext(context.Background(), zap.New(zap.WriteTo(&buf)))
+
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testReferencedSecretName, Namespace: testDefaultNamespace}}
+	requests := mapSecretToMemcached(c)(ctx, secret)
+
+	if requests != nil {
+		t.Errorf("requests = %v, want nil", requests)
+	}
+	out := buf.String()
+	if n := countLogLines(out); n != 1 {
+		t.Errorf("log lines = %d, want 1; log:\n%s", n, out)
+	}
+	if n := countLogLines(out,
+		`"level":"error"`,
+		`"msg":"Failed to list Memcached resources for a Secret event, dropping the event"`,
+		`"secret":"my-secret"`,
+		`"namespace":"default"`,
+		"cache not synced",
+	); n != 1 {
+		t.Errorf("error-level log lines that name the Secret and the cause = %d, want 1; log:\n%s", n, out)
+	}
+}
+
+func TestMapSecretToMemcached_NoMemcachedLogsNothing(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := log.IntoContext(context.Background(), zap.New(zap.WriteTo(&buf)))
+
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testReferencedSecretName, Namespace: testDefaultNamespace}}
+	requests := mapSecretToMemcached(newFakeClient())(ctx, secret)
+
+	if len(requests) != 0 {
+		t.Errorf("expected 0 requests without a Memcached, got %v", requests)
+	}
+	if out := buf.String(); out != "" {
+		t.Errorf("expected no log output, got:\n%s", out)
 	}
 }

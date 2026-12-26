@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	memcachedv1beta1 "github.com/c5c3/memcached-operator/api/v1beta1"
@@ -120,6 +121,9 @@ func mapSecretToMemcached(c client.Client) handler.MapFunc {
 
 		var list memcachedv1beta1.MemcachedList
 		if err := c.List(ctx, &list, client.InNamespace(secretNamespace)); err != nil {
+			// A MapFunc has no error result, so the log is the only trace of the dropped event.
+			log.FromContext(ctx).Error(err, "Failed to list Memcached resources for a Secret event, dropping the event",
+				"secret", secretName, "namespace", secretNamespace)
 			return nil
 		}
 
