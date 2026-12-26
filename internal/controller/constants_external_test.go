@@ -43,6 +43,7 @@ const (
 	testVerbGet                   = "get"
 	testVerbList                  = "list"
 	testVerbPatch                 = "patch"
+	testVerbUpdate                = "update"
 	testVerbWatch                 = "watch"
 )
 
