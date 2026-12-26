@@ -491,7 +491,7 @@ func TestReconcileResource_NilRecorderDoesNotPanic(t *testing.T) {
 	// Test passes if no panic occurred.
 }
 
-// getReconcileResourceCounter reads the current value of memcached_reconcile_resource_total
+// getReconcileResourceCounter reads the current value of memcached_operator_reconcile_resource_total
 // for the "Service" resource_kind and result label from the controller-runtime metrics registry.
 func getReconcileResourceCounter(t *testing.T, result string) float64 {
 	const resourceKind = "Service"
@@ -505,7 +505,7 @@ func getReconcileResourceCounter(t *testing.T, result string) float64 {
 		t.Fatalf("failed to gather metrics: %v", err)
 	}
 	for _, f := range families {
-		if f.GetName() != "memcached_reconcile_resource_total" {
+		if f.GetName() != "memcached_operator_reconcile_resource_total" {
 			continue
 		}
 		for _, m := range f.GetMetric() {
