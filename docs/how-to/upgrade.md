@@ -785,6 +785,30 @@ running `make deploy` from the previous version, does not. Delete it by hand:
 kubectl delete service -n memcached-operator-system memcached-operator-controller-manager-metrics-service
 ```
 
+## Upgrading to the finalizers permission
+
+The ClusterRole that `make deploy` and the `install.yaml` of v0.3.0 to v0.8.0
+apply lacks `update` on `memcacheds/finalizers`. The rule matters only on a
+cluster that enables the admission plugin
+[OwnerReferencesPermissionEnforcement](https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#ownerreferencespermissionenforcement).
+There the operator cannot create any object of a Memcached, and its log shows an
+error such as this one:
+
+```text
+statefulsets.apps "<name>" is forbidden: cannot set blockOwnerDeletion if an ownerReference refers to a resource you can't set finalizers on
+```
+
+Releases after v0.8.0 ship the rule. The chart ClusterRole already had it, so Helm
+installs are not affected. No Memcached pod restarts for this change, and the CRD
+stays the same.
+
+### Apply the role with the finalizers rule
+
+`make deploy` and the `install.yaml` of the release apply the role. An upgrade that
+changes only the operator image does not: run `make deploy` from the target version
+or apply its `install.yaml` as well (see
+[RBAC permission changes](#rbac-permission-changes)).
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may

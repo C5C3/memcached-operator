@@ -255,7 +255,7 @@ The markers produce the following rules in `config/rbac/role.yaml`:
 |-------------------------|-------------------------|-------------------------------------------------|-----------------------------------------------------|
 | `memcached.c5c3.io`     | `memcacheds`            | get, list, watch, create, update, patch, delete | Full CRUD on Memcached CRs                          |
 | `memcached.c5c3.io`     | `memcacheds/status`     | get, update, patch                              | Status subresource updates                          |
-| `memcached.c5c3.io`     | `memcacheds/finalizers` | update                                          | Finalizer management                                |
+| `memcached.c5c3.io`     | `memcacheds/finalizers` | update                                          | Set `blockOwnerDeletion` on owned objects           |
 | `apps`                  | `statefulsets`          | get, list, watch, create, update, patch, delete | Manage Memcached StatefulSets                       |
 | `apps`                  | `deployments`           | get, list, watch, delete                        | Delete the legacy Deployment                        |
 | (core)                  | `services`              | get, list, watch, create, update, patch, delete | Manage headless Services                            |

@@ -16,11 +16,11 @@ in `internal/controller/memcached_controller.go`. No hand-edited rules exist in
 
 The operator uses a single ClusterRole (`manager-role`) bound to a single
 ServiceAccount (`controller-manager`) via a ClusterRoleBinding
-(`manager-rolebinding`). The ClusterRole contains exactly **12 policy rules**.
+(`manager-rolebinding`). The ClusterRole contains exactly **13 policy rules**.
 
 The Helm chart ships a hand-written ClusterRole
 (`charts/memcached-operator/templates/rbac/clusterrole.yaml`) with the same
-rules plus `update` on `memcacheds/finalizers`, 13 rules in all.
+13 rules.
 
 ---
 
@@ -30,13 +30,23 @@ The `manager-role` ClusterRole contains the following rules, grouped by purpose.
 
 ### Memcached Custom Resource
 
-| API Group           | Resource            | Verbs                                           | Purpose                                                      |
-|---------------------|---------------------|-------------------------------------------------|--------------------------------------------------------------|
-| `memcached.c5c3.io` | `memcacheds`        | create, delete, get, list, patch, update, watch | Full CRUD on the primary custom resource                     |
-| `memcached.c5c3.io` | `memcacheds/status` | get, patch, update                              | Update status subresource with conditions and observed state |
+| API Group           | Resource                | Verbs                                           | Purpose                                                      |
+|---------------------|-------------------------|-------------------------------------------------|--------------------------------------------------------------|
+| `memcached.c5c3.io` | `memcacheds`            | create, delete, get, list, patch, update, watch | Full CRUD on the primary custom resource                     |
+| `memcached.c5c3.io` | `memcacheds/status`     | get, patch, update                              | Update status subresource with conditions and observed state |
+| `memcached.c5c3.io` | `memcacheds/finalizers` | update                                          | Set `blockOwnerDeletion` on owned objects                    |
 
 **Rationale**: The reconciler must read, create, update, and delete Memcached CRs.
 Status updates require separate subresource permissions.
+
+The operator sets no finalizer. It needs `update` on `memcacheds/finalizers`
+because `controllerutil.SetControllerReference` sets `blockOwnerDeletion: true` on
+every owned object. On a cluster that enables the admission plugin
+[OwnerReferencesPermissionEnforcement](https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#ownerreferencespermissionenforcement),
+the API server accepts that only from a client that may update the `finalizers`
+subresource of the owner. Without the rule, the operator cannot create the
+StatefulSet of any Memcached there. The rule adds no reach: `update` on
+`memcacheds` already lets the operator change `metadata.finalizers`.
 
 ### Owned Resources (Full CRUD)
 
@@ -128,7 +138,7 @@ The ClusterRole enforces the following constraints:
 | No wildcard verbs (`*`)      | Every rule lists explicit verbs                                                          |
 | No wildcard resources (`*`)  | Every rule names specific resources                                                      |
 | No wildcard API groups (`*`) | Every rule names specific API groups (or empty string for core)                          |
-| Exactly 12 rules             | Prevents unintended permission creep; any new rule requires updating the rule-count test |
+| Exactly 13 rules             | Prevents unintended permission creep; any new rule requires updating the rule-count test |
 | Secrets are read-only        | Only get, list, watch — no create, update, patch, or delete                              |
 | No Deployment writes         | Only get, list, watch, delete; no create, update, or patch                               |
 | Events are write-only        | Only create, patch — no get, list, watch, or delete                                      |
@@ -187,12 +197,13 @@ a projected token that carries the ClusterRole permissions.
 
 ## Kubebuilder RBAC Markers
 
-All 12 RBAC rules are generated from markers on the `MemcachedReconciler` in
+All 13 RBAC rules are generated from markers on the `MemcachedReconciler` in
 `internal/controller/memcached_controller.go`:
 
 ```go
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
@@ -208,8 +219,8 @@ All 12 RBAC rules are generated from markers on the `MemcachedReconciler` in
 
 These markers are the single source of truth. `controller-gen` reads them and
 generates `config/rbac/role.yaml`. It merges the two `events` markers, which
-grant the same verbs, into one rule with both API groups, so the 13 markers
-produce 12 rules.
+grant the same verbs, into one rule with both API groups, so the 14 markers
+produce 13 rules.
 
 ---
 
@@ -242,9 +253,10 @@ The RBAC configuration is verified by tests in
 
 | Test                                                                                     | What It Verifies                                   |
 |------------------------------------------------------------------------------------------|----------------------------------------------------|
-| ClusterRole metadata / should have exactly 12 rules                                      | Rule count prevents unintended permission creep    |
+| ClusterRole metadata / should have exactly 13 rules                                      | Rule count prevents unintended permission creep    |
 | Memcached CR permissions / should grant full CRUD on memcacheds                          | All 7 CRUD verbs on the primary CR                 |
 | Memcached CR permissions / should grant get, update, patch on memcacheds/status          | Status subresource verbs                           |
+| Memcached CR permissions / should grant only update on memcacheds/finalizers             | Finalizers subresource limited to update           |
 | owned resource permissions / StatefulSets                                                | Full CRUD on apps/statefulsets                     |
 | owned resource permissions / HorizontalPodAutoscalers                                    | Full CRUD on autoscaling/horizontalpodautoscalers  |
 | owned resource permissions / Services                                                    | Full CRUD on core/services                         |
