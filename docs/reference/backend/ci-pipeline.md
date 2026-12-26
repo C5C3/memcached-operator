@@ -80,12 +80,17 @@ matches the project's `go.mod` directive.
 
 ### test
 
-Installs `setup-envtest` and downloads Kubernetes API server binaries (v1.32.0),
-then runs all non-e2e tests with:
+Installs `setup-envtest`, builds `bin/kustomize` with `make kustomize`, and
+downloads Kubernetes API server binaries (v1.32.0), then runs all non-e2e tests
+with:
 
 - `-race` — data race detection
 - `-covermode=atomic` — thread-safe coverage for race-enabled tests
 - `-coverprofile=cover.out` — coverage output
+
+The `TestKustomizeBuild*` tests of `internal/controller` render the overlays under
+`config/` with `bin/kustomize`. Without the binary they fail; they are not
+skipped.
 
 The coverage report is uploaded as a GitHub Actions artifact retained for 7 days.
 
@@ -214,6 +219,7 @@ The CI workflow reuses the project's Makefile targets where possible:
 
 | CI Step               | Makefile Target         |
 |-----------------------|-------------------------|
+| Install kustomize     | `make kustomize`        |
 | Generate manifests    | `make manifests`        |
 | Generate deepcopy     | `make generate`         |
 | Verify no drift       | `make verify-manifests` |
@@ -222,7 +228,9 @@ The CI workflow reuses the project's Makefile targets where possible:
 | Generate install.yaml | `make build-installer`  |
 
 The lint and test jobs use direct `go` commands / actions rather than Makefile
-targets to avoid installing tool binaries that the actions already provide.
+targets to avoid installing tool binaries that the actions already provide. The
+exception is `make kustomize` in the test job, so that only the Makefile pins the
+kustomize version.
 
 ---
 
