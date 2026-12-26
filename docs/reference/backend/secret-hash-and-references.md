@@ -181,7 +181,10 @@ when a Secret is updated (e.g., certificate rotation, credential change).
 1. **Extract Secret identity**: Read `Name` and `Namespace` from the event
    object.
 2. **List Memcached CRs**: List all `MemcachedList` items in the Secret's
-   namespace using `client.InNamespace`.
+   namespace using `client.InNamespace`. The list reads the manager's cache. If
+   it fails, the function returns `nil` and logs this message at error level,
+   with the Secret's name and namespace under the keys `secret` and `namespace`:
+   `Failed to list Memcached resources for a Secret event, dropping the event`
 3. **Filter by reference**: For each Memcached CR, check if:
    - `spec.security.sasl.credentialsSecretRef.name` matches the Secret name, OR
    - `mc.TLSSecretName()` matches the Secret name: the `certificateSecretRef`
@@ -202,7 +205,7 @@ when a Secret is updated (e.g., certificate rotation, credential change).
 | Multiple CRs reference the same Secret     | One `reconcile.Request` per matching CR |
 | CR in different namespace than Secret      | Not matched (namespace-scoped listing)  |
 | CR has nil `spec.security`                 | Safely skipped, no panic                |
-| List API call fails                        | Returns `nil`                           |
+| Listing the Memcached CRs fails            | Logs the error and returns `nil`        |
 
 ### Namespace Scoping
 
