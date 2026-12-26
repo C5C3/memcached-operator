@@ -229,29 +229,29 @@ for _, obj := range []client.Object{sts, svc, pdb, sm, np} {
 
 ## Envtest Pitfalls
 
-| Pitfall                                       | Impact                                                         | Mitigation                                                                                            |
-|-----------------------------------------------|----------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
-| No kubelet in envtest                         | `readyReplicas` always remains `0` in StatefulSet status       | Tests assert `Degraded=True` for non-zero desired replicas; use `replicas=0` to test `Available=True` |
-| Webhook validation is active                  | CR mutations that violate CRD validation will be rejected      | Always start from `validMemcached()` and make incremental changes                                     |
-| Resource names must be unique                 | One envtest instance shared by all tests that use `k8sClient`  | Always use `uniqueName()` with a descriptive prefix                                                   |
-| Reconciler does not delete optional resources | Disabling a feature flag does not remove the resource          | Tests verify the reconciler succeeds (no error) but do not assert NotFound for disabled resources     |
-| GC requires controller manager                | Owner reference cascade only works when the manager is running | `suite_test.go` starts the manager; GC-dependent tests use `Eventually()`                             |
-| Re-fetch before update                        | `k8sClient.Update()` requires current `resourceVersion`        | Always call `k8sClient.Get()` before `k8sClient.Update()`                                             |
+| Pitfall                                       | Impact                                                         | Mitigation                                                                                                                                                               |
+|-----------------------------------------------|----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| No kubelet in envtest                         | `readyReplicas` always remains `0` in StatefulSet status       | Tests assert `Degraded=True` for non-zero desired replicas; to test `Available=True`, write a ready replica to the StatefulSet status with `k8sClient.Status().Update()` |
+| Webhook validation is active                  | CR mutations that violate CRD validation will be rejected      | Always start from `validMemcached()` and make incremental changes                                                                                                        |
+| Resource names must be unique                 | One envtest instance shared by all tests that use `k8sClient`  | Always use `uniqueName()` with a descriptive prefix                                                                                                                      |
+| Reconciler does not delete optional resources | Disabling a feature flag does not remove the resource          | Tests verify the reconciler succeeds (no error) but do not assert NotFound for disabled resources                                                                        |
+| GC requires controller manager                | Owner reference cascade only works when the manager is running | `suite_test.go` starts the manager; GC-dependent tests use `Eventually()`                                                                                                |
+| Re-fetch before update                        | `k8sClient.Update()` requires current `resourceVersion`        | Always call `k8sClient.Get()` before `k8sClient.Update()`                                                                                                                |
 
 ---
 
 ## Requirement Coverage Matrix
 
-| REQ-ID  | Requirement                                                    | Test Scenarios                                                                                                                                             |
-|---------|----------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| REQ-001 | Create all required resources per CR                           | Minimal CR: StatefulSet + Service; Full CR: all five resources; Optional resources NotFound when disabled                                                  |
-| REQ-002 | Owner references with controller=true, blockOwnerDeletion=true | Verified on all resources for both minimal and full-featured CRs                                                                                           |
-| REQ-003 | Spec changes propagate in single reconcile                     | Replicas, image, monitoring enable/disable, cross-resource consistency (StatefulSet + Service + NetworkPolicy updated atomically)                          |
-| REQ-004 | CR deletion handled gracefully                                 | Reconcile returns `ctrl.Result{}` + nil for deleted CR; owner references enable GC                                                                         |
-| REQ-005 | Status conditions set correctly                                | Initial: Available=False/Progressing=True/Degraded=True; Zero replicas: Available=True/Progressing=False/Degraded=False; ObservedGeneration tracks changes |
-| REQ-006 | Idempotent reconciliation                                      | Three consecutive reconciles on full-featured CR: no resource version changes after first; post-update idempotency verified                                |
-| REQ-007 | Recreate externally deleted resources                          | StatefulSet, Service, PDB, ServiceMonitor, NetworkPolicy each tested individually; multi-resource simultaneous deletion tested                             |
-| REQ-008 | Multi-instance isolation                                       | Two CRs: independent resources, distinct labels, deletion of one does not affect the other                                                                 |
+| REQ-ID  | Requirement                                                    | Test Scenarios                                                                                                                                              |
+|---------|----------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| REQ-001 | Create all required resources per CR                           | Minimal CR: StatefulSet + Service; Full CR: all five resources; Optional resources NotFound when disabled                                                   |
+| REQ-002 | Owner references with controller=true, blockOwnerDeletion=true | Verified on all resources for both minimal and full-featured CRs                                                                                            |
+| REQ-003 | Spec changes propagate in single reconcile                     | Replicas, image, monitoring enable/disable, cross-resource consistency (StatefulSet + Service + NetworkPolicy updated atomically)                           |
+| REQ-004 | CR deletion handled gracefully                                 | Reconcile returns `ctrl.Result{}` + nil for deleted CR; owner references enable GC                                                                          |
+| REQ-005 | Status conditions set correctly                                | Initial: Available=False/Progressing=True/Degraded=True; Zero replicas: Available=False/Progressing=False/Degraded=False; ObservedGeneration tracks changes |
+| REQ-006 | Idempotent reconciliation                                      | Three consecutive reconciles on full-featured CR: no resource version changes after first; post-update idempotency verified                                 |
+| REQ-007 | Recreate externally deleted resources                          | StatefulSet, Service, PDB, ServiceMonitor, NetworkPolicy each tested individually; multi-resource simultaneous deletion tested                              |
+| REQ-008 | Multi-instance isolation                                       | Two CRs: independent resources, distinct labels, deletion of one does not affect the other                                                                  |
 
 ---
 
