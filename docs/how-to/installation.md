@@ -106,10 +106,10 @@ into your cluster. Choose one of the following methods:
 Apply the CRD manifest directly from a GitHub Release:
 
 ```bash
-kubectl apply -f https://github.com/c5c3/memcached-operator/releases/download/v0.8.0/memcached.c5c3.io_memcacheds.yaml
+kubectl apply -f https://github.com/c5c3/memcached-operator/releases/download/v0.11.0/memcached.c5c3.io_memcacheds.yaml
 ```
 
-Replace `v0.8.0` with the desired version. Available releases are listed at
+Replace `v0.11.0` with the desired version. Available releases are listed at
 [github.com/c5c3/memcached-operator/releases](https://github.com/c5c3/memcached-operator/releases).
 
 ### Option B: From source
@@ -141,17 +141,17 @@ Install the operator using Helm from the GHCR OCI registry:
 
 ```bash
 helm install memcached-operator oci://ghcr.io/c5c3/charts/memcached-operator \
-  --version 0.8.0 \
+  --version 0.11.0 \
   --namespace memcached-operator-system \
   --create-namespace
 ```
 
-Replace `0.8.0` with the desired chart version. Override default values with
+Replace `0.11.0` with the desired chart version. Override default values with
 `--set` or a values file:
 
 ```bash
 helm install memcached-operator oci://ghcr.io/c5c3/charts/memcached-operator \
-  --version 0.8.0 \
+  --version 0.11.0 \
   --namespace memcached-operator-system \
   --create-namespace \
   --set serviceMonitor.enabled=true
@@ -170,10 +170,10 @@ Each release includes a ready-to-use `install.yaml` that contains all resources
 file:
 
 ```bash
-kubectl apply -f https://github.com/c5c3/memcached-operator/releases/download/v0.8.0/install.yaml
+kubectl apply -f https://github.com/c5c3/memcached-operator/releases/download/v0.11.0/install.yaml
 ```
 
-Replace `v0.8.0` with the desired version. Available releases are listed at
+Replace `v0.11.0` with the desired version. Available releases are listed at
 [github.com/c5c3/memcached-operator/releases](https://github.com/c5c3/memcached-operator/releases).
 
 ### Option C: From source
@@ -181,10 +181,10 @@ Replace `v0.8.0` with the desired version. Available releases are listed at
 If you have the repository cloned, you can deploy using the Makefile:
 
 ```bash
-make deploy IMG=ghcr.io/c5c3/memcached-operator:0.8.0
+make deploy IMG=ghcr.io/c5c3/memcached-operator:0.11.0
 ```
 
-Replace `0.8.0` with the desired image tag, the release version without the
+Replace `0.11.0` with the desired image tag, the release version without the
 leading `v`. This builds the full manifest from `config/default/` using
 Kustomize and applies it to the cluster.
 
@@ -254,7 +254,7 @@ entries. The operator exposes health probes on port 8081 (`/healthz` and
 
 The operator serves metrics about its own work over HTTPS on port 8443 (see
 [Operator Metrics Server](../reference/backend/operator-metrics-server.md)).
-Releases after v0.8.0 install a Service in front of that port. A ServiceMonitor
+v0.11.0 installs a Service in front of that port. A ServiceMonitor
 makes a Prometheus Operator scrape it. The ServiceMonitor is off by default, and
 with v0.8.0 or older it finds no Service.
 
@@ -506,7 +506,7 @@ kubectl delete crd memcacheds.memcached.c5c3.io
 If you installed via the release manifest:
 
 ```bash
-kubectl delete -f https://github.com/c5c3/memcached-operator/releases/download/v0.8.0/install.yaml
+kubectl delete -f https://github.com/c5c3/memcached-operator/releases/download/v0.11.0/install.yaml
 ```
 
 If you installed from source:

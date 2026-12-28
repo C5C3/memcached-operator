@@ -293,7 +293,7 @@ chart has no value for the console format, so the lines stay JSON.
 
 ## Upgrading to TLS on a single port
 
-Releases after v0.8.0 no longer declare port 11212 (`memcached-tls`) for an
+v0.11.0 no longer declares port 11212 (`memcached-tls`) for an
 instance with TLS enabled. Earlier releases declared it on the container, the
 headless Service, and the NetworkPolicy, but Memcached never listened on it.
 Memcached has always served TLS on port 11211 (see
@@ -329,7 +329,7 @@ one pod at a time, and each replaced pod starts with an empty cache.
 
 ## Upgrading to enforced client certificates
 
-Releases after v0.8.0 add `-o ssl_verify_mode=2` for every Memcached with
+v0.11.0 adds `-o ssl_verify_mode=2` for every Memcached with
 `spec.security.tls.enabled: true` and `enableClientCert: true`. Earlier
 releases passed only `ssl_ca_cert`, memcached's verify mode stayed at its
 default of none, and such an instance served every TLS client, with or without
@@ -391,7 +391,7 @@ instances serve every TLS client again.
 
 ## Upgrading to issuerRef and clientAuth
 
-Releases after v0.8.0 add two fields to `spec.security.tls`: `issuerRef`, for
+v0.11.0 adds two fields to `spec.security.tls`: `issuerRef`, for
 which the operator reconciles a cert-manager Certificate, and `clientAuth`,
 which selects `none`, `optional`, or `required` client certificates (see
 [Connecting Clients over TLS](tls-clients.md)). The validating webhook also
@@ -645,7 +645,7 @@ Up to v0.8.0 the operator found the objects of an instance by name. It deleted a
 HorizontalPodAutoscaler, PodDisruptionBudget, ServiceMonitor, or NetworkPolicy
 named like a Memcached with that feature disabled, whoever had created it. It
 also took over a same-named object that carried the operator's labels but had no
-controller. Releases after v0.8.0 change or delete an object only when the
+controller. v0.11.0 changes or deletes an object only when the
 Memcached is its controller.
 
 Objects the operator created carry that reference and need no action. An object
@@ -737,7 +737,7 @@ objects you want to keep before you roll back.
 ## Upgrading to the operator metrics Service
 
 Up to v0.8.0 the ServiceMonitor for the operator's own metrics found nothing to
-scrape, because no Service led to the metrics port. Releases after v0.8.0 add one
+scrape, because no Service led to the metrics port. v0.11.0 adds one
 ClusterIP Service, with Helm as well as with `install.yaml` and `make deploy`.
 Memcached pods do not restart for this change, and the CRD and all RBAC rules stay
 the same.
@@ -798,7 +798,7 @@ error such as this one:
 statefulsets.apps "<name>" is forbidden: cannot set blockOwnerDeletion if an ownerReference refers to a resource you can't set finalizers on
 ```
 
-Releases after v0.8.0 ship the rule. The chart ClusterRole already had it, so Helm
+v0.11.0 ships the rule. The chart ClusterRole already had it, so Helm
 installs are not affected. No Memcached pod restarts for this change, and the CRD
 stays the same.
 
@@ -1061,16 +1061,19 @@ is running correctly and all Memcached instances are healthy.
 
 ## Version Compatibility Matrix
 
-| Operator Version | Kubernetes Version | CRD API Versions                         | cert-manager Version | Notes                                                                                                              |
-|------------------|--------------------|------------------------------------------|----------------------|--------------------------------------------------------------------------------------------------------------------|
-| v0.1.0           | v1.28 -- v1.32     | v1alpha1                                 | v1.12+               | Initial release                                                                                                    |
-| v0.2.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | v1beta1 storage version; see [migration guide](migration-v1beta1.md)                                               |
-| v0.3.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | `--enable-webhooks` flag                                                                                           |
-| v0.4.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | `Ready` condition, `status.serverList`                                                                             |
-| v0.5.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | StatefulSet workload; see [per-pod server lists](#upgrading-to-per-pod-server-lists)                               |
-| v0.6.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | Status update conflicts requeue without an error                                                                   |
-| v0.7.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | `v1alpha1` requests return a deprecation warning                                                                   |
-| v0.8.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | [Label-scoped cache](#upgrading-to-the-label-scoped-cache); [production logging](#upgrading-to-production-logging) |
+| Operator Version | Kubernetes Version | CRD API Versions                         | cert-manager Version | Notes                                                                                                                               |
+|------------------|--------------------|------------------------------------------|----------------------|-------------------------------------------------------------------------------------------------------------------------------------|
+| v0.1.0           | v1.28 -- v1.32     | v1alpha1                                 | v1.12+               | Initial release                                                                                                                     |
+| v0.2.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | v1beta1 storage version; see [migration guide](migration-v1beta1.md)                                                                |
+| v0.3.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | `--enable-webhooks` flag                                                                                                            |
+| v0.4.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | `Ready` condition, `status.serverList`                                                                                              |
+| v0.5.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | StatefulSet workload; see [per-pod server lists](#upgrading-to-per-pod-server-lists)                                                |
+| v0.6.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | Status update conflicts requeue without an error                                                                                    |
+| v0.7.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | `v1alpha1` requests return a deprecation warning                                                                                    |
+| v0.8.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | [Label-scoped cache](#upgrading-to-the-label-scoped-cache); [production logging](#upgrading-to-production-logging)                  |
+| v0.11.0          | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | [TLS on a single port](#upgrading-to-tls-on-a-single-port) through [finalizers permission](#upgrading-to-the-finalizers-permission) |
+
+There is no v0.9.0 or v0.10.0 release: v0.11.0 follows v0.8.0.
 
 Check the release notes for each version to confirm compatibility with your
 Kubernetes cluster version. The operator is tested against the Kubernetes
