@@ -812,8 +812,8 @@ or apply its `install.yaml` as well (see
 ## Upgrading to namespaced Roles
 
 Up to v0.11.0, `watchNamespaces` limited what the operator watched, but not its
-ClusterRole, so it could read every Secret in the cluster. Releases after v0.11.0 give
-the operator a Role and a RoleBinding in each watched namespace instead (see
+ClusterRole, so it could read every Secret in the cluster. v0.12.0 gives the operator
+a Role and a RoleBinding in each watched namespace instead (see
 [Namespace-Scoped RBAC](../reference/backend/namespace-scoped-mode.md#namespace-scoped-rbac)).
 
 Only Helm releases that set `watchNamespaces` and overlays that use
@@ -1133,6 +1133,7 @@ is running correctly and all Memcached instances are healthy.
 | v0.7.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | `v1alpha1` requests return a deprecation warning                                                                                    |
 | v0.8.0           | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | [Label-scoped cache](#upgrading-to-the-label-scoped-cache); [production logging](#upgrading-to-production-logging)                  |
 | v0.11.0          | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | [TLS on a single port](#upgrading-to-tls-on-a-single-port) through [finalizers permission](#upgrading-to-the-finalizers-permission) |
+| v0.12.0          | v1.28 -- v1.32     | v1beta1 (storage), v1alpha1 (deprecated) | v1.12+               | [Namespaced Roles](#upgrading-to-namespaced-roles) for `watchNamespaces` and `config/namespace-scoped`                              |
 
 There is no v0.9.0 or v0.10.0 release: v0.11.0 follows v0.8.0.
 
