@@ -111,9 +111,9 @@ charts/memcached-operator/
 
 ### Namespace Watching
 
-| Key               | Type   | Default | Description                                   |
-|-------------------|--------|---------|-----------------------------------------------|
-| `watchNamespaces` | `list` | `[]`    | List of namespaces to watch (empty means all) |
+| Key               | Type   | Default | Description                                                                             |
+|-------------------|--------|---------|-----------------------------------------------------------------------------------------|
+| `watchNamespaces` | `list` | `[]`    | List of namespaces to watch, each with its own Role (empty means all and a ClusterRole) |
 
 ### Logging
 
@@ -232,6 +232,22 @@ Returns the service account name:
   otherwise falls back to the fullname.
 - If `serviceAccount.create` is false: uses `serviceAccount.name` if set,
   otherwise `default`.
+
+### `memcached-operator.watchNamespaces`
+
+Returns the watched namespaces, separated by commas, or nothing when the operator
+watches all namespaces. The `--watch-namespaces` flag, the manager RBAC, and NOTES.txt
+read this list.
+
+- Trims every entry and drops duplicates.
+- Accepts a comma-separated string as well, so `--set watchNamespaces=team-a` works.
+- Fails the render on an empty entry, because the operator ignores it and would watch
+  all namespaces when no other entry is left.
+
+```yaml
+# watchNamespaces: [team-a, team-b]
+team-a,team-b
+```
 
 ---
 

@@ -809,6 +809,63 @@ changes only the operator image does not: run `make deploy` from the target vers
 or apply its `install.yaml` as well (see
 [RBAC permission changes](#rbac-permission-changes)).
 
+## Upgrading to namespaced Roles
+
+Up to v0.11.0, `watchNamespaces` limited what the operator watched, but not its
+ClusterRole, so it could read every Secret in the cluster. Releases after v0.11.0 give
+the operator a Role and a RoleBinding in each watched namespace instead (see
+[Namespace-Scoped RBAC](../reference/backend/namespace-scoped-mode.md#namespace-scoped-rbac)).
+
+Only Helm releases that set `watchNamespaces` and overlays that use
+`config/namespace-scoped` are affected. No Memcached pod restarts for this change, and
+the CRD stays the same.
+
+### Every watched namespace must exist
+
+Before the upgrade, compare the list of the release with the namespaces of the
+cluster:
+
+```bash
+helm get values <release> -n <release-namespace>
+kubectl get namespace
+```
+
+Create a missing namespace or remove it from the list. If the upgrade failed with
+`namespaces "<name>" not found`, the operator still runs with its old access. Fix the
+list and run `helm upgrade` again.
+
+From then on, remove a namespace from the list before you delete it.
+[Missing and Deleted Namespaces](../reference/backend/namespace-scoped-mode.md#missing-and-deleted-namespaces)
+describes what happens otherwise.
+
+### Empty entries in watchNamespaces fail
+
+`--set 'watchNamespaces={}'` and lists with an empty entry now fail with
+`watchNamespaces must not contain an empty entry, use [] to watch all namespaces`. Use
+`[]` for all namespaces.
+
+### Overlays that use config/namespace-scoped
+
+`config/namespace-scoped` now holds a full install instead of the RBAC alone. An
+overlay that lists it next to `config/default` or `config/crd` fails to build with
+`may not add resource with an already registered id`. An overlay that lists it alone
+now installs the whole operator.
+
+Replace either with the overlay from
+[Kustomize](../reference/backend/namespace-scoped-mode.md#kustomize), then delete the
+ClusterRole and its binding with the command under
+[Clean up](../reference/backend/namespace-scoped-mode.md#clean-up). An overlay that
+used `config/namespace-scoped` in place of `config/rbac` has no such ClusterRole. It
+leaves its old `manager-role` and `manager-rolebinding` behind in the operator
+namespace, with the name prefix of the overlay. Delete those two instead.
+
+### Rolling back brings the ClusterRole back
+
+`helm rollback` restores the ClusterRole and removes the Roles. With kustomize,
+applying the previous manifests restores the ClusterRole and leaves the Roles in
+place. Delete them with the command for a removed namespace under
+[Clean up](../reference/backend/namespace-scoped-mode.md#clean-up).
+
 ## CRD Update
 
 Update the CRD before upgrading the operator. The new operator version may
@@ -870,6 +927,10 @@ This command:
 2. Rebuilds and applies all manifests from `config/default/`, including any
    updated RBAC rules, webhook configurations, and cert-manager resources.
 3. Triggers a rolling update of the controller manager Deployment.
+
+If you install with an overlay that watches listed namespaces, set the new version in
+the overlay and run `kubectl apply -k <overlay>` instead. `make deploy` and
+`install.yaml` bring the ClusterRole back and drop `--watch-namespaces`.
 
 ### Monitor the rollout
 
@@ -1145,6 +1206,9 @@ separately:
 kustomize build config/rbac | kubectl apply -f -
 ```
 
+With an overlay that watches listed namespaces, run `kubectl apply -k <overlay>`
+instead of both commands.
+
 ### Operator pod crash-looping after upgrade
 
 **Symptom:** The new operator pod enters `CrashLoopBackOff` immediately after
@@ -1165,6 +1229,9 @@ make install
 # Ensure RBAC is up to date
 kustomize build config/default | kubectl apply -f -
 ```
+
+With an overlay that watches listed namespaces, run `kubectl apply -k <overlay>`
+instead of the last command.
 
 ### Reconciliation lag after upgrade
 

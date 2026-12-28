@@ -66,9 +66,9 @@ This produces the fullname `test-release-memcached-operator` via the
 ```text
 charts/memcached-operator/tests/
 ├── __snapshot__/                          # Auto-generated snapshot files
-├── deployment_test.yaml                   # Deployment template (65 tests)
+├── deployment_test.yaml                   # Deployment template (66 tests)
 ├── serviceaccount_test.yaml               # ServiceAccount template
-├── rbac_clusterrole_test.yaml             # ClusterRole + ClusterRoleBinding
+├── rbac_clusterrole_test.yaml             # ClusterRole + binding, or Role + binding per namespace
 ├── rbac_leader_election_test.yaml         # Leader-election Role + RoleBinding
 ├── rbac_metrics_test.yaml                 # Metrics auth roles (3 documents)
 ├── metrics_service_test.yaml              # Metrics Service
@@ -89,25 +89,25 @@ charts/memcached-operator/tests/
 
 Each template has a dedicated test file for isolated testing:
 
-| Test File                           | Template(s) Under Test                                  | Documents                                 |
-|-------------------------------------|---------------------------------------------------------|-------------------------------------------|
-| `deployment_test.yaml`              | `templates/deployment.yaml`                             | 1                                         |
-| `serviceaccount_test.yaml`          | `templates/serviceaccount.yaml`                         | 1                                         |
-| `rbac_clusterrole_test.yaml`        | `templates/rbac/clusterrole.yaml`                       | 2 (ClusterRole + ClusterRoleBinding)      |
-| `rbac_leader_election_test.yaml`    | `templates/rbac/leader-election-role.yaml`              | 2 (Role + RoleBinding)                    |
-| `rbac_metrics_test.yaml`            | `templates/rbac/metrics-role.yaml`                      | 3 (2 ClusterRoles + 1 ClusterRoleBinding) |
-| `metrics_service_test.yaml`         | `templates/metrics-service.yaml`                        | 1                                         |
-| `webhook_service_test.yaml`         | `templates/webhook/service.yaml`                        | 1                                         |
-| `webhook_mutating_test.yaml`        | `templates/webhook/mutatingwebhookconfiguration.yaml`   | 1                                         |
-| `webhook_validating_test.yaml`      | `templates/webhook/validatingwebhookconfiguration.yaml` | 1                                         |
-| `certmanager_certificate_test.yaml` | `templates/certmanager/certificate.yaml`                | 1                                         |
-| `certmanager_issuer_test.yaml`      | `templates/certmanager/issuer.yaml`                     | 1                                         |
-| `servicemonitor_test.yaml`          | `templates/servicemonitor.yaml`                         | 0 or 1                                    |
-| `networkpolicy_test.yaml`           | `templates/networkpolicy.yaml`                          | 1                                         |
-| `crd_template_test.yaml`            | `templates/crd-template.yaml`                           | 0 or 1                                    |
-| `helpers_test.yaml`                 | `templates/crd-template.yaml`, `templates/NOTES.txt`    | proxy                                     |
-| `chart_metadata_test.yaml`          | `templates/NOTES.txt`                                   | raw text                                  |
-| `integration_test.yaml`             | All 14 template files simultaneously                    | 16 total                                  |
+| Test File                           | Template(s) Under Test                                  | Documents                                                        |
+|-------------------------------------|---------------------------------------------------------|------------------------------------------------------------------|
+| `deployment_test.yaml`              | `templates/deployment.yaml`                             | 1                                                                |
+| `serviceaccount_test.yaml`          | `templates/serviceaccount.yaml`                         | 1                                                                |
+| `rbac_clusterrole_test.yaml`        | `templates/rbac/clusterrole.yaml`                       | 2 (ClusterRole + ClusterRoleBinding), or 2 per watched namespace |
+| `rbac_leader_election_test.yaml`    | `templates/rbac/leader-election-role.yaml`              | 2 (Role + RoleBinding)                                           |
+| `rbac_metrics_test.yaml`            | `templates/rbac/metrics-role.yaml`                      | 3 (2 ClusterRoles + 1 ClusterRoleBinding)                        |
+| `metrics_service_test.yaml`         | `templates/metrics-service.yaml`                        | 1                                                                |
+| `webhook_service_test.yaml`         | `templates/webhook/service.yaml`                        | 1                                                                |
+| `webhook_mutating_test.yaml`        | `templates/webhook/mutatingwebhookconfiguration.yaml`   | 1                                                                |
+| `webhook_validating_test.yaml`      | `templates/webhook/validatingwebhookconfiguration.yaml` | 1                                                                |
+| `certmanager_certificate_test.yaml` | `templates/certmanager/certificate.yaml`                | 1                                                                |
+| `certmanager_issuer_test.yaml`      | `templates/certmanager/issuer.yaml`                     | 1                                                                |
+| `servicemonitor_test.yaml`          | `templates/servicemonitor.yaml`                         | 0 or 1                                                           |
+| `networkpolicy_test.yaml`           | `templates/networkpolicy.yaml`                          | 1                                                                |
+| `crd_template_test.yaml`            | `templates/crd-template.yaml`                           | 0 or 1                                                           |
+| `helpers_test.yaml`                 | `templates/crd-template.yaml`, `templates/NOTES.txt`    | proxy                                                            |
+| `chart_metadata_test.yaml`          | `templates/NOTES.txt`                                   | raw text                                                         |
+| `integration_test.yaml`             | All 14 template files simultaneously                    | 16 total                                                         |
 
 ---
 
@@ -295,14 +295,20 @@ The most comprehensive test file, organized into 6 sections:
 
 ### 3. RBAC ClusterRole (`rbac_clusterrole_test.yaml`)
 
-2-document template (ClusterRole + ClusterRoleBinding):
+2-document template (ClusterRole + ClusterRoleBinding), or 2 documents per watched
+namespace (Role + RoleBinding):
 
-| Test                         | Assertion                                                                                                                                                                                                                        |
-|------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `rbac.create=true` (default) | 2 documents                                                                                                                                                                                                                      |
-| `rbac.create=false`          | 0 documents                                                                                                                                                                                                                      |
-| ClusterRole (doc 0)          | 13 rules covering memcacheds, memcacheds/status, memcacheds/finalizers, statefulsets, deployments (delete, get, list, watch), services, PDBs, networkpolicies, servicemonitors, HPAs, cert-manager certificates, secrets, events |
-| ClusterRoleBinding (doc 1)   | roleRef to ClusterRole, subjects binding to SA in release namespace                                                                                                                                                              |
+| Test                                       | Assertion                                                                                                                                                                                                                        |
+|--------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `rbac.create=true` (default)               | 2 documents                                                                                                                                                                                                                      |
+| `rbac.create=false`                        | 0 documents                                                                                                                                                                                                                      |
+| ClusterRole (doc 0)                        | 13 rules covering memcacheds, memcacheds/status, memcacheds/finalizers, statefulsets, deployments (delete, get, list, watch), services, PDBs, networkpolicies, servicemonitors, HPAs, cert-manager certificates, secrets, events |
+| ClusterRoleBinding (doc 1)                 | roleRef to ClusterRole, subjects binding to SA in release namespace                                                                                                                                                              |
+| `watchNamespaces` with 2 namespaces        | 4 documents: Role and RoleBinding in each namespace, no ClusterRole                                                                                                                                                              |
+| Role per watched namespace                 | Same name and 13 rules in every namespace, numeric namespace name quoted                                                                                                                                                         |
+| RoleBinding per watched namespace          | roleRef to the Role, subjects binding to SA in release namespace                                                                                                                                                                 |
+| Empty entry in `watchNamespaces`           | Render fails                                                                                                                                                                                                                     |
+| `watchNamespaces` with `rbac.create=false` | 0 documents                                                                                                                                                                                                                      |
 
 ### 4. Leader Election RBAC (`rbac_leader_election_test.yaml`)
 
@@ -425,17 +431,18 @@ Uses two proxy templates across two test suites:
 
 Validates post-install notes reflect toggle states:
 
-| Test                  | Assertion                                                |
-|-----------------------|----------------------------------------------------------|
-| Default fullname      | `test-release-memcached-operator has been installed`     |
-| CRD mode (default)    | `CRD management: Helm crds/ directory (default)`         |
-| CRD mode (managed)    | `CRD management: Helm-managed (crds.managedByHelm=true)` |
-| ServiceAccount name   | Default fullname or custom name                          |
-| RBAC status           | `Helm-managed (rbac.create=true)` by default             |
-| RBAC warning          | WARNING when `rbac.create=false`                         |
-| Webhook status        | `enabled` / `disabled`                                   |
-| cert-manager warning  | WARNING when webhooks enabled but cert-manager disabled  |
-| ServiceMonitor status | `enabled` when toggled, absent by default                |
+| Test                  | Assertion                                                                    |
+|-----------------------|------------------------------------------------------------------------------|
+| Default fullname      | `test-release-memcached-operator has been installed`                         |
+| CRD mode (default)    | `CRD management: Helm crds/ directory (default)`                             |
+| CRD mode (managed)    | `CRD management: Helm-managed (crds.managedByHelm=true)`                     |
+| ServiceAccount name   | Default fullname or custom name                                              |
+| RBAC status           | `Helm-managed (rbac.create=true)` by default                                 |
+| RBAC warning          | WARNING when `rbac.create=false`                                             |
+| Manual RBAC           | Asks for ClusterRoles, or for a Role and a RoleBinding per watched namespace |
+| Webhook status        | `enabled` / `disabled`                                                       |
+| cert-manager warning  | WARNING when webhooks enabled but cert-manager disabled                      |
+| ServiceMonitor status | `enabled` when toggled, absent by default                                    |
 
 ### 16. Integration Tests (`integration_test.yaml`)
 
@@ -454,6 +461,7 @@ consistency:
 | fullnameOverride propagation    | Verified on all resource names (Deployment, SA, all RBAC, webhook Service, metrics Service, webhook configs, certmanager, ServiceMonitor, NetworkPolicy)       |
 | serviceAccount.name propagation | Verified on SA, Deployment, all binding subjects                                                                                                               |
 | Cross-references                | Webhook configs reference correct service name; cert-manager annotation references correct certificate name with fullnameOverride                              |
+| Watched namespaces              | The `--watch-namespaces` argument lists exactly the namespaces with a Role; entries are trimmed, duplicates dropped, a comma-separated string accepted         |
 
 ### 17. Metrics Service (`metrics_service_test.yaml`)
 
@@ -485,6 +493,7 @@ Shows which test files verify each `values.yaml` toggle:
 | `networkPolicy.enabled`  | `networkpolicy_test`, `integration_test`                                                                                                                                                                                                                                                                  |
 | `rbac.create`            | `rbac_clusterrole_test`, `rbac_leader_election_test`, `rbac_metrics_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                                                              |
 | `leaderElection.enabled` | `deployment_test` (args), `rbac_leader_election_test`                                                                                                                                                                                                                                                     |
+| `watchNamespaces`        | `deployment_test` (args), `rbac_clusterrole_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                                                                                      |
 | `logLevel`               | `deployment_test` (args)                                                                                                                                                                                                                                                                                  |
 | `serviceAccount.create`  | `serviceaccount_test`, `integration_test`                                                                                                                                                                                                                                                                 |
 | `crds.managedByHelm`     | `crd_template_test`, `chart_metadata_test` (NOTES), `integration_test`                                                                                                                                                                                                                                    |
