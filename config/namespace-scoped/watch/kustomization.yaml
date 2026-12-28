@@ -1,0 +1,50 @@
+---
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Gives the operator access to the namespace in the ConfigMap watched-namespace
+# and adds that namespace to --watch-namespaces.
+resources:
+  - role.yaml
+
+replacements:
+  # The rules stay in config/rbac/role.yaml, which controller-gen writes.
+  - source:
+      kind: ClusterRole
+      name: manager-role
+      fieldPath: rules
+    targets:
+      - select:
+          kind: Role
+          namespace: WATCHED
+        fieldPaths:
+          - rules
+  # With the right namespace, kustomize resolves the name of the ServiceAccount itself.
+  - source:
+      kind: ServiceAccount
+      name: controller-manager
+      fieldPath: metadata.namespace
+    targets:
+      - select:
+          kind: RoleBinding
+          namespace: WATCHED
+        fieldPaths:
+          - subjects.0.namespace
+  - source:
+      kind: ConfigMap
+      name: watched-namespace
+      fieldPath: data.name
+    targets:
+      - select:
+          namespace: WATCHED
+        fieldPaths:
+          - metadata.namespace
+      # An index beyond the end of the list appends to it.
+      - select:
+          kind: Deployment
+          name: controller-manager
+        fieldPaths:
+          - spec.template.spec.containers.[name=manager].args.0
+        options:
+          delimiter: ","
+          index: 1000

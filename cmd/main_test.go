@@ -123,6 +123,14 @@ func TestParseWatchNamespaces(t *testing.T) {
 			},
 		},
 		{
+			name:  "leading comma skips empty segment",
+			input: ",ns1,ns2",
+			expected: map[string]cache.Config{
+				testFirstNamespace:  {},
+				testSecondNamespace: {},
+			},
+		},
+		{
 			name:  "trailing comma skips empty segment",
 			input: "ns1,ns2,",
 			expected: map[string]cache.Config{

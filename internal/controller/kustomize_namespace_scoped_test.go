@@ -1,208 +1,278 @@
 package controller_test
 
 import (
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
 )
 
-// splitNamespaceScopedDocs splits the config/namespace-scoped output into YAML documents.
-func splitNamespaceScopedDocs(t *testing.T) []string {
+const (
+	testManagerRole        = "memcached-operator-manager-role"
+	testManagerRoleBinding = "memcached-operator-manager-rolebinding"
+	testWatchedNamespaceA  = "team-a"
+	testWatchedNamespaceB  = "team-b"
+)
+
+// objectKey identifies a rendered object. The namespace is empty for a cluster-scoped one.
+func objectKey(kind, namespace, name string) string {
+	return kind + " " + namespace + "/" + name
+}
+
+// documentsByKey splits the output of a kustomize build into its documents.
+func documentsByKey(t *testing.T, output string) map[string]string {
 	t.Helper()
-	return strings.Split(kustomizeOutput(t, buildNamespaceScopedOverlay), "\n---\n")
-}
-
-// findDocByName returns the first YAML document containing "name: <name>\n", or empty string if not found.
-func findDocByName(docs []string, name string) string {
-	for _, doc := range docs {
-		if strings.Contains(doc, "name: "+name+"\n") {
-			return doc
+	docs := map[string]string{}
+	for _, doc := range strings.Split(output, "\n---\n") {
+		var object metav1.PartialObjectMetadata
+		if err := yaml.Unmarshal([]byte(doc), &object); err != nil {
+			t.Fatalf("cannot unmarshal a document of the build: %v", err)
 		}
+		docs[objectKey(object.Kind, object.Namespace, object.Name)] = doc
 	}
-	return ""
+	return docs
 }
 
-func TestKustomizeBuildNamespaceScoped_ManagerRolesAreNamespaceScoped(t *testing.T) {
-	docs := splitNamespaceScopedDocs(t)
-
-	tests := []struct {
-		name         string
-		resourceName string
-		expectedKind string
-		rejectedKind string
-	}{
-		{"manager-role is Role not ClusterRole", "manager-role", "Role", testKindClusterRole},
-		{"manager-rolebinding is RoleBinding not ClusterRoleBinding", "manager-rolebinding", "RoleBinding", "ClusterRoleBinding"},
+// unmarshalDocument reads the document with the given key into object and fails the
+// test when the build does not contain it.
+func unmarshalDocument(t *testing.T, docs map[string]string, key string, object any) {
+	t.Helper()
+	doc, ok := docs[key]
+	if !ok {
+		t.Fatalf("kustomize build output does not contain %s", key)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			doc := findDocByName(docs, tt.resourceName)
-			if doc == "" {
-				t.Fatalf("kustomize build output does not contain %s", tt.resourceName)
-			}
-			if strings.Contains(doc, "kind: "+tt.rejectedKind) {
-				t.Errorf("%s should be %s, not %s", tt.resourceName, tt.expectedKind, tt.rejectedKind)
-			}
-			if !strings.Contains(doc, "kind: "+tt.expectedKind) {
-				t.Errorf("%s document does not contain kind: %s", tt.resourceName, tt.expectedKind)
-			}
-		})
+	if err := yaml.Unmarshal([]byte(doc), object); err != nil {
+		t.Fatalf("cannot unmarshal %s: %v", key, err)
 	}
 }
 
-func TestKustomizeBuildNamespaceScoped_MetricsRolesRemainClusterScoped(t *testing.T) {
-	docs := splitNamespaceScopedDocs(t)
-
-	tests := []struct {
-		name         string
-		resourceName string
-		expectedKind string
-	}{
-		{"metrics-auth-role stays ClusterRole", "metrics-auth-role", testKindClusterRole},
-		{"metrics-reader stays ClusterRole", "metrics-reader", testKindClusterRole},
-		{"metrics-auth-rolebinding stays ClusterRoleBinding", "metrics-auth-rolebinding", "ClusterRoleBinding"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			doc := findDocByName(docs, tt.resourceName)
-			if doc == "" {
-				t.Fatalf("kustomize build output does not contain %s", tt.resourceName)
-			}
-			if !strings.Contains(doc, "kind: "+tt.expectedKind) {
-				t.Errorf("%s should remain %s", tt.resourceName, tt.expectedKind)
-			}
-		})
-	}
-}
-
-func TestKustomizeBuildNamespaceScoped_LeaderElectionResourcesUnchanged(t *testing.T) {
-	docs := splitNamespaceScopedDocs(t)
-
-	tests := []struct {
-		name         string
-		resourceName string
-		expectedKind string
-	}{
-		{"leader-election-role stays Role", "leader-election-role", "Role"},
-		{"leader-election-rolebinding stays RoleBinding", "leader-election-rolebinding", "RoleBinding"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			doc := findDocByName(docs, tt.resourceName)
-			if doc == "" {
-				t.Fatalf("kustomize build output does not contain %s", tt.resourceName)
-			}
-			if !strings.Contains(doc, "kind: "+tt.expectedKind) {
-				t.Errorf("%s should remain %s", tt.resourceName, tt.expectedKind)
-			}
-		})
-	}
-}
-
-func TestKustomizeBuildNamespaceScoped_ServiceAccountUnchanged(t *testing.T) {
-	docs := splitNamespaceScopedDocs(t)
-
-	for _, doc := range docs {
-		if strings.Contains(doc, "kind: ServiceAccount") && strings.Contains(doc, "name: controller-manager") {
-			return
-		}
-	}
-	t.Error("kustomize build output does not contain ServiceAccount controller-manager")
-}
-
-func TestKustomizeBuildNamespaceScoped_TotalResourceCount(t *testing.T) {
-	docs := splitNamespaceScopedDocs(t)
-
-	// Filter out empty documents (leading/trailing separators).
-	count := 0
-	for _, doc := range docs {
-		if strings.TrimSpace(doc) != "" {
-			count++
-		}
-	}
-
-	// The namespace-scoped overlay should produce the same 8 resources as config/rbac:
-	// manager-role (Role), manager-rolebinding (RoleBinding),
-	// leader-election-role, leader-election-rolebinding,
-	// controller-manager ServiceAccount,
-	// metrics-auth-role, metrics-auth-rolebinding, metrics-reader.
-	const expectedCount = 8
-	if count != expectedCount {
-		t.Errorf("expected %d resources, got %d", expectedCount, count)
-	}
-}
-
-func TestKustomizeBuildNamespaceScoped_RolePreservesRBACRules(t *testing.T) {
-	docs := splitNamespaceScopedDocs(t)
-
-	doc := findDocByName(docs, "manager-role")
-	if doc == "" || !strings.Contains(doc, "kind: Role") {
-		t.Fatal("kustomize build output does not contain Role manager-role")
-	}
-
-	// These are representative rule fragments from config/rbac/role.yaml that must
-	// survive the ClusterRole-to-Role conversion.
-	requiredRuleFragments := []struct {
-		name    string
-		keyword string
-	}{
-		{"secrets read access", "- secrets"},
-		{"services CRUD", "- services"},
-		{"deployments CRUD", "- deployments"},
-		{"statefulsets CRUD", "- statefulsets"},
-		{"memcacheds CRD access", "- memcacheds"},
-		{"memcacheds finalizers", "- memcacheds/finalizers"},
-		{"memcacheds status", "- memcacheds/status"},
-		{"horizontalpodautoscalers CRUD", "- horizontalpodautoscalers"},
-		{"servicemonitors CRUD", "- servicemonitors"},
-		{"networkpolicies CRUD", "- networkpolicies"},
-		{"poddisruptionbudgets CRUD", "- poddisruptionbudgets"},
-		{"certificates CRUD", "- certificates"},
-		{"events create", "- events"},
-	}
-
-	for _, tt := range requiredRuleFragments {
-		t.Run(tt.name, func(t *testing.T) {
-			if !strings.Contains(doc, tt.keyword) {
-				t.Errorf("Role manager-role is missing rule for %s", tt.name)
-			}
-		})
-	}
-}
-
-func TestKustomizeBuildNamespaceScoped_RoleBindingRefsRole(t *testing.T) {
-	docs := splitNamespaceScopedDocs(t)
-
-	doc := findDocByName(docs, "manager-rolebinding")
-	if doc == "" || !strings.Contains(doc, "kind: RoleBinding") {
-		t.Fatal("kustomize build output does not contain manager-rolebinding RoleBinding")
-	}
-
-	// Parse the roleRef block to verify kind is Role (not ClusterRole).
-	lines := strings.Split(doc, "\n")
-	inRoleRef := false
-	found := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "roleRef:" {
-			inRoleRef = true
+// watchedNamespaces returns the sorted, non-empty items of --watch-namespaces in the
+// args of the manager container.
+func watchedNamespaces(t *testing.T, deployment *appsv1.Deployment) []string {
+	t.Helper()
+	var values []string
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		if container.Name != "manager" {
 			continue
 		}
-		if inRoleRef && strings.HasPrefix(trimmed, "kind:") {
-			if trimmed != "kind: Role" {
-				t.Errorf("roleRef.kind should be Role, got %q", trimmed)
+		for _, arg := range container.Args {
+			if value, ok := strings.CutPrefix(arg, "--watch-namespaces="); ok {
+				values = append(values, value)
 			}
-			found = true
-			break
-		}
-		// If we hit a non-indented line after roleRef, we've left the block.
-		if inRoleRef && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") && trimmed != "" {
-			break
 		}
 	}
-	if !found {
-		t.Error("could not find roleRef.kind in manager-rolebinding")
+	if len(values) != 1 {
+		t.Fatalf("manager container has %d --watch-namespaces args, want 1", len(values))
+	}
+	namespaces := slices.DeleteFunc(strings.Split(values[0], ","), func(namespace string) bool {
+		return namespace == ""
+	})
+	slices.Sort(namespaces)
+	return namespaces
+}
+
+// checkAccessWhereItWatches requires that the operator watches exactly the namespaces in
+// want, and that its ServiceAccount has the rules of config/rbac/role.yaml in each of them.
+func checkAccessWhereItWatches(t *testing.T, output, deploymentKey string, want []string) {
+	t.Helper()
+	docs := documentsByKey(t, output)
+
+	var deployment appsv1.Deployment
+	unmarshalDocument(t, docs, deploymentKey, &deployment)
+	watched := watchedNamespaces(t, &deployment)
+	if !slices.Equal(watched, want) {
+		t.Fatalf("operator watches %v, want %v", watched, want)
+	}
+
+	source, err := loadRBACRole()
+	if err != nil {
+		t.Fatalf("cannot load config/rbac/role.yaml: %v", err)
+	}
+	wantSubjects := []rbacv1.Subject{{
+		Kind:      rbacv1.ServiceAccountKind,
+		Name:      deployment.Spec.Template.Spec.ServiceAccountName,
+		Namespace: deployment.Namespace,
+	}}
+	for _, namespace := range watched {
+		var role rbacv1.Role
+		unmarshalDocument(t, docs, objectKey("Role", namespace, testManagerRole), &role)
+		if !reflect.DeepEqual(role.Rules, source.Rules) {
+			t.Errorf("Role in %s has rules %v, want those of config/rbac/role.yaml: %v", namespace, role.Rules, source.Rules)
+		}
+
+		var binding rbacv1.RoleBinding
+		unmarshalDocument(t, docs, objectKey("RoleBinding", namespace, testManagerRoleBinding), &binding)
+		wantRef := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}
+		if binding.RoleRef != wantRef {
+			t.Errorf("RoleBinding in %s references %v, want %v", namespace, binding.RoleRef, wantRef)
+		}
+		if !reflect.DeepEqual(binding.Subjects, wantSubjects) {
+			t.Errorf("RoleBinding in %s has subjects %v, want %v", namespace, binding.Subjects, wantSubjects)
+		}
+	}
+}
+
+// buildTemporaryOverlay writes the kustomization.yaml of each directory in overlays below
+// a temporary directory and renders the one in ".". {config} in a file stands for the path
+// to config/, which must be relative because kustomize rejects absolute paths to local
+// directories.
+func buildTemporaryOverlay(t *testing.T, overlays map[string]string) (string, error) {
+	t.Helper()
+	configDir, err := rbacConfigPath("..")
+	if err != nil {
+		t.Fatalf("cannot locate config/: %v", err)
+	}
+	// On macOS the temporary directory is behind a symlink, and a relative path that
+	// starts there would point elsewhere.
+	overlay, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("cannot resolve the temporary directory: %v", err)
+	}
+	for name, content := range overlays {
+		dir := filepath.Join(overlay, name)
+		relativeConfig, err := filepath.Rel(dir, configDir)
+		if err != nil {
+			t.Fatalf("cannot reach config/ from %s: %v", dir, err)
+		}
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		content = strings.ReplaceAll(content, "{config}", relativeConfig)
+		if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relativeOverlay, err := filepath.Rel(configDir, overlay)
+	if err != nil {
+		t.Fatalf("cannot reach %s from config/: %v", overlay, err)
+	}
+	return kustomizeBuild(relativeOverlay)()
+}
+
+func TestKustomizeBuildNamespaceScoped_ReplacesTheClusterRole(t *testing.T) {
+	want := documentsByKey(t, kustomizeOutput(t, buildDefaultOverlay))
+	for _, key := range []string{
+		objectKey(testKindClusterRole, "", testManagerRole),
+		objectKey("ClusterRoleBinding", "", testManagerRoleBinding),
+	} {
+		if _, ok := want[key]; !ok {
+			t.Fatalf("config/default does not contain %s", key)
+		}
+		delete(want, key)
+	}
+	for _, namespace := range []string{testWatchedNamespaceA, testWatchedNamespaceB} {
+		want[objectKey("Role", namespace, testManagerRole)] = ""
+		want[objectKey("RoleBinding", namespace, testManagerRoleBinding)] = ""
+	}
+
+	got := documentsByKey(t, kustomizeOutput(t, buildNamespaceScopedOverlay))
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		if _, ok := got[key]; !ok {
+			t.Errorf("config/namespace-scoped does not contain %s", key)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(got)) {
+		if _, ok := want[key]; !ok {
+			t.Errorf("config/namespace-scoped contains the unexpected object %s", key)
+		}
+	}
+}
+
+func TestKustomizeBuildNamespaceScoped_GrantsAccessWhereItWatches(t *testing.T) {
+	checkAccessWhereItWatches(t, kustomizeOutput(t, buildNamespaceScopedOverlay),
+		objectKey("Deployment", "memcached-operator-system", "memcached-operator-controller-manager"),
+		[]string{testWatchedNamespaceA, testWatchedNamespaceB})
+}
+
+func TestKustomizeBuildNamespaceScoped_FollowsTheOperatorNamespace(t *testing.T) {
+	output, err := buildTemporaryOverlay(t, map[string]string{
+		"operator": `
+namespace: cache-operator
+namePrefix: tenant-
+resources:
+  - {config}/default
+`,
+		".": `
+resources:
+  - operator
+components:
+  - {config}/namespace-scoped/scope
+  - {config}/namespace-scoped/team-a
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAccessWhereItWatches(t, output,
+		objectKey("Deployment", "cache-operator", "tenant-memcached-operator-controller-manager"),
+		[]string{testWatchedNamespaceA})
+}
+
+func TestKustomizeBuildNamespaceScoped_RejectsABrokenNamespaceList(t *testing.T) {
+	tests := []struct {
+		name     string
+		overlays map[string]string
+		wantErr  string
+	}{
+		{
+			name: "same namespace twice",
+			overlays: map[string]string{".": `
+resources:
+  - {config}/default
+components:
+  - {config}/namespace-scoped/scope
+  - {config}/namespace-scoped/team-a
+  - {config}/namespace-scoped/team-a
+`},
+			wantErr: "already registered id",
+		},
+		{
+			name: "component without a namespace",
+			overlays: map[string]string{
+				"unnamed": `
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+components:
+  - {config}/namespace-scoped/watch
+`,
+				".": `
+resources:
+  - {config}/default
+components:
+  - {config}/namespace-scoped/scope
+  - unnamed
+`,
+			},
+			wantErr: "is missing for replacement source",
+		},
+		{
+			name: "scope not listed",
+			overlays: map[string]string{".": `
+resources:
+  - {config}/default
+components:
+  - {config}/namespace-scoped/team-a
+`},
+			wantErr: "cannot merge or replace",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := buildTemporaryOverlay(t, tt.overlays)
+			if err == nil {
+				t.Fatal("kustomize build succeeded, want an error")
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("kustomize build failed with %v, want an error that contains %q", err, tt.wantErr)
+			}
+		})
 	}
 }

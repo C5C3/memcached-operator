@@ -1,0 +1,29 @@
+---
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Takes the cluster-wide access away from the operator. The annotation keeps the
+# ClusterRole and its binding out of the output, but watch/ can still copy the rules.
+patches:
+  - target:
+      kind: ClusterRole|ClusterRoleBinding
+      name: manager-role|manager-rolebinding
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          config.kubernetes.io/local-config: "true"
+  - target:
+      kind: Deployment
+      name: controller-manager
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/0
+        value: --watch-namespaces=
+
+configMapGenerator:
+  - name: watched-namespace
+    options:
+      disableNameSuffixHash: true
+      annotations:
+        config.kubernetes.io/local-config: "true"
