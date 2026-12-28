@@ -125,7 +125,7 @@ for Memcached and Secret, so no extra code is needed for namespace-scoped mode.
 Helm and kustomize both give the operator one Role and one RoleBinding in each
 watched namespace in place of the manager ClusterRole. The flag and the RBAC come
 from the same input, so the operator has access exactly where it watches. The
-Roles need a release after v0.11.0.
+Roles need v0.12.0 or later.
 
 ### Helm
 
@@ -281,5 +281,5 @@ namespace-scoped RBAC. Each instance manages only its assigned namespaces.
 
 Omitting `--watch-namespaces` preserves the default cluster-wide behavior. Helm
 releases that set `watchNamespaces` and overlays that use `config/namespace-scoped`
-change with the first release after v0.11.0 (see
+change with v0.12.0 (see
 [Upgrading to namespaced Roles](../../how-to/upgrade.md#upgrading-to-namespaced-roles)).
