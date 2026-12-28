@@ -552,6 +552,24 @@ jobs:
             --set image.pullPolicy=Never \
             --wait --timeout 120s
 
+      - name: Verify namespace-scoped RBAC
+        run: |
+          kubectl create namespace helm-e2e-watched
+          helm upgrade "$RELEASE_NAME" charts/memcached-operator \
+            --namespace "$RELEASE_NAMESPACE" --reuse-values \
+            --set 'watchNamespaces={helm-e2e-watched}' \
+            --wait --timeout 120s
+          sa="system:serviceaccount:${RELEASE_NAMESPACE}:${RELEASE_NAME}-memcached-operator"
+          all=$(kubectl auth can-i list secrets --all-namespaces --as="$sa" || true)
+          watched=$(kubectl auth can-i list secrets -n helm-e2e-watched --as="$sa" || true)
+          echo "list secrets: all namespaces '${all}', watched namespace '${watched}'"
+          [ "$all" = "no" ]
+          [ "$watched" = "yes" ]
+          kubectl apply -f config/samples/memcached_v1beta1_minimal.yaml \
+            -n helm-e2e-watched
+          kubectl wait --for=condition=Available memcached/memcached-dev \
+            -n helm-e2e-watched --timeout=120s
+
       - name: Verify uninstall keeps the Helm-managed CRD
         run: |
           kubectl create namespace helm-e2e-managed
