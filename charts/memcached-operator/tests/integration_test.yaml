@@ -554,3 +554,50 @@ tests:
       - equal:
           path: spec.issuerRef.name
           value: my-custom-name-selfsigned-issuer
+
+  # ====================================================================
+  # Test 11: watchNamespaces - the flag and the manager RBAC agree
+  # ====================================================================
+
+  - it: should watch exactly the namespaces that have a Role
+    set:
+      watchNamespaces:
+        - " team-a "
+        - team-b
+        - team-a
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--watch-namespaces=team-a,team-b"
+        template: templates/deployment.yaml
+      - hasDocuments:
+          count: 4
+        template: templates/rbac/clusterrole.yaml
+      - equal:
+          path: metadata.namespace
+          value: team-a
+        template: templates/rbac/clusterrole.yaml
+        documentIndex: 0
+      - equal:
+          path: metadata.namespace
+          value: team-b
+        template: templates/rbac/clusterrole.yaml
+        documentIndex: 2
+      - hasDocuments:
+          count: 3
+        template: templates/rbac/metrics-role.yaml
+      - hasDocuments:
+          count: 2
+        template: templates/rbac/leader-election-role.yaml
+
+  - it: should accept watchNamespaces as a comma-separated string
+    set:
+      watchNamespaces: team-a,team-b
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--watch-namespaces=team-a,team-b"
+        template: templates/deployment.yaml
+      - hasDocuments:
+          count: 4
+        template: templates/rbac/clusterrole.yaml

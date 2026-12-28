@@ -98,3 +98,23 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+Watched namespaces, separated by commas. Empty when the operator watches all
+namespaces. The --watch-namespaces flag and the manager RBAC both read this
+list, so the operator has access exactly where it watches. An empty entry is an
+error, because the operator ignores it and would watch all namespaces when no
+other entry is left.
+*/}}
+{{- define "memcached-operator.watchNamespaces" -}}
+{{- if .Values.watchNamespaces }}
+{{- $namespaces := list }}
+{{- range splitList "," (join "," .Values.watchNamespaces) }}
+{{- if not (trim .) }}
+{{- fail "watchNamespaces must not contain an empty entry, use [] to watch all namespaces" }}
+{{- end }}
+{{- $namespaces = append $namespaces (trim .) }}
+{{- end }}
+{{- join "," (uniq $namespaces) }}
+{{- end }}
+{{- end }}

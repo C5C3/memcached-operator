@@ -40,8 +40,8 @@ spec:
             - --health-probe-bind-address=:8081
             - --metrics-bind-address=:8443
             - --metrics-secure
-            {{- if .Values.watchNamespaces }}
-            - --watch-namespaces={{ join "," .Values.watchNamespaces }}
+            {{- with include "memcached-operator.watchNamespaces" . }}
+            - --watch-namespaces={{ . }}
             {{- end }}
             {{- if not .Values.webhook.enabled }}
             - --enable-webhooks=false

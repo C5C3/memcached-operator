@@ -28,7 +28,11 @@ RBAC: Helm-managed (rbac.create=true)
 {{- else }}
 
 WARNING: RBAC resources are not managed by this chart (rbac.create=false).
+{{- if include "memcached-operator.watchNamespaces" . }}
+You must manually create a Role and a RoleBinding in each watched namespace for the operator to function.
+{{- else }}
 You must manually create ClusterRoles and ClusterRoleBindings for the operator to function.
+{{- end }}
 {{- end }}
 {{- if .Values.webhook.enabled }}
 
