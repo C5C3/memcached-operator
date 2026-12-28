@@ -19,6 +19,16 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: should not render any documents for watched namespaces when rbac.create is false
+    set:
+      rbac.create: false
+      watchNamespaces:
+        - team-a
+        - team-b
+    asserts:
+      - hasDocuments:
+          count: 0
+
   # -- ClusterRole (document 0) --
   - it: should render ClusterRole as first document
     documentIndex: 0
@@ -330,3 +340,106 @@ tests:
       - equal:
           path: metadata.labels["app.kubernetes.io/managed-by"]
           value: Helm
+
+  # -- Watched namespaces --
+  - it: should render a Role and a RoleBinding per watched namespace instead of the ClusterRole
+    set:
+      watchNamespaces:
+        - team-a
+        - team-b
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: kind
+          value: Role
+        documentIndex: 0
+      - equal:
+          path: metadata.namespace
+          value: team-a
+        documentIndex: 0
+      - equal:
+          path: kind
+          value: RoleBinding
+        documentIndex: 1
+      - equal:
+          path: metadata.namespace
+          value: team-a
+        documentIndex: 1
+      - equal:
+          path: kind
+          value: Role
+        documentIndex: 2
+      - equal:
+          path: metadata.namespace
+          value: team-b
+        documentIndex: 2
+      - equal:
+          path: kind
+          value: RoleBinding
+        documentIndex: 3
+      - equal:
+          path: metadata.namespace
+          value: team-b
+        documentIndex: 3
+
+  - it: should bind the operator ServiceAccount of the release namespace in every watched namespace
+    set:
+      watchNamespaces:
+        - team-a
+        - team-b
+    documentSelector:
+      path: kind
+      value: RoleBinding
+      matchMany: true
+    asserts:
+      - equal:
+          path: metadata.name
+          value: test-release-memcached-operator-manager-rolebinding
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: test-release-memcached-operator-manager-role
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: test-release-memcached-operator
+              namespace: test-ns
+
+  - it: should keep all 13 rules in every Role
+    set:
+      watchNamespaces:
+        - team-a
+        - team-b
+    documentSelector:
+      path: kind
+      value: Role
+      matchMany: true
+    asserts:
+      - equal:
+          path: metadata.name
+          value: test-release-memcached-operator-manager-role
+      - lengthEqual:
+          path: rules
+          count: 13
+
+  - it: should quote a watched namespace with a numeric name
+    set:
+      watchNamespaces:
+        - 123
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: "123"
+
+  - it: should fail on an empty watched namespace
+    set:
+      watchNamespaces:
+        - team-a
+        - ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "watchNamespaces must not contain an empty entry, use [] to watch all namespaces"

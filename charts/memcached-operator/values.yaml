@@ -75,7 +75,10 @@ networkPolicy:
   # -- Enable creation of NetworkPolicy resource
   enabled: true
 
-# -- List of namespaces to watch (empty means all namespaces)
+# -- List of namespaces to watch (empty means all namespaces).
+# With rbac.create=true, the chart creates a Role and a RoleBinding in each listed
+# namespace instead of the manager ClusterRole and its binding. Each listed
+# namespace must exist.
 watchNamespaces: []
 
 # -- Log level of the operator, passed to the manager as --zap-log-level.

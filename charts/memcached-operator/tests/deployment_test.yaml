@@ -309,6 +309,15 @@ tests:
           path: spec.template.spec.containers[0].args
           content: "--watch-namespaces=ns1,ns2"
 
+  - it: should fail on an empty watched namespace
+    set:
+      watchNamespaces:
+        - ns1
+        - ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "watchNamespaces must not contain an empty entry, use [] to watch all namespaces"
+
   - it: should include --zap-log-level=info by default
     asserts:
       - contains:

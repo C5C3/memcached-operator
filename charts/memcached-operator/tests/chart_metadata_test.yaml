@@ -62,6 +62,24 @@ tests:
       - notMatchRegexRaw:
           pattern: "RBAC: Helm-managed"
 
+  - it: should ask for a Role per watched namespace when rbac.create is false
+    set:
+      rbac.create: false
+      watchNamespaces:
+        - team-a
+    asserts:
+      - matchRegexRaw:
+          pattern: "You must manually create a Role and a RoleBinding in each watched namespace"
+      - notMatchRegexRaw:
+          pattern: "ClusterRole"
+
+  - it: should ask for ClusterRoles when rbac.create is false and all namespaces are watched
+    set:
+      rbac.create: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "You must manually create ClusterRoles and ClusterRoleBindings"
+
   - it: should show webhooks enabled by default
     asserts:
       - matchRegexRaw:

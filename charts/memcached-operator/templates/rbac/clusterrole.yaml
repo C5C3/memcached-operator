@@ -1,10 +1,17 @@
 {{- if .Values.rbac.create -}}
+{{- /* One Role and RoleBinding per watched namespace. Without watched namespaces
+the list has a single empty item, which gives one ClusterRole and ClusterRoleBinding. */ -}}
+{{- range $namespace := splitList "," (include "memcached-operator.watchNamespaces" .) }}
+---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: {{ if $namespace }}Role{{ else }}ClusterRole{{ end }}
 metadata:
-  name: {{ include "memcached-operator.fullname" . }}-manager-role
+  name: {{ include "memcached-operator.fullname" $ }}-manager-role
+  {{- if $namespace }}
+  namespace: {{ quote $namespace }}
+  {{- end }}
   labels:
-    {{- include "memcached-operator.labels" . | nindent 4 }}
+    {{- include "memcached-operator.labels" $ | nindent 4 }}
 rules:
   - apiGroups:
       - ""
@@ -143,17 +150,21 @@ rules:
       - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: {{ if $namespace }}RoleBinding{{ else }}ClusterRoleBinding{{ end }}
 metadata:
-  name: {{ include "memcached-operator.fullname" . }}-manager-rolebinding
+  name: {{ include "memcached-operator.fullname" $ }}-manager-rolebinding
+  {{- if $namespace }}
+  namespace: {{ quote $namespace }}
+  {{- end }}
   labels:
-    {{- include "memcached-operator.labels" . | nindent 4 }}
+    {{- include "memcached-operator.labels" $ | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ include "memcached-operator.fullname" . }}-manager-role
+  kind: {{ if $namespace }}Role{{ else }}ClusterRole{{ end }}
+  name: {{ include "memcached-operator.fullname" $ }}-manager-role
 subjects:
   - kind: ServiceAccount
-    name: {{ include "memcached-operator.serviceAccountName" . }}
-    namespace: {{ .Release.Namespace }}
+    name: {{ include "memcached-operator.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
 {{- end }}
