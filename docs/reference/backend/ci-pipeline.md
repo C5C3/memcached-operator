@@ -162,6 +162,11 @@ the release to `crds.managedByHelm=true` and rolls back, reinstalls the chart
 with `--skip-crds` on the cluster without the CRD, and uninstalls it. The job
 fails when the rollback or the uninstall deletes the CRD.
 
+Before that uninstall, `helm-e2e` upgrades the release to one watched namespace. The
+operator's ServiceAccount must then be able to list Secrets in that namespace and not in
+the whole cluster, and a Memcached there must become Available. The step fails when the
+operator needs a permission that a Role cannot grant.
+
 ### helm-lint
 
 Depends on `detect-chart-changes` and, on a pull request, only runs when

@@ -12,17 +12,19 @@ The core templates translate the operator's Kustomize manifests
 templates. Together they produce the minimum resources required for a functional
 operator deployment:
 
-| Template File                              | Kind                         | Scope     | Gate                                       |
-|--------------------------------------------|------------------------------|-----------|--------------------------------------------|
-| `templates/serviceaccount.yaml`            | ServiceAccount               | Namespace | `serviceAccount.create`                    |
-| `templates/deployment.yaml`                | Deployment                   | Namespace | Always rendered                            |
-| `templates/rbac/clusterrole.yaml`          | ClusterRole                  | Cluster   | `rbac.create`                              |
-| `templates/rbac/clusterrole.yaml`          | ClusterRoleBinding           | Cluster   | `rbac.create`                              |
-| `templates/rbac/leader-election-role.yaml` | Role                         | Namespace | `rbac.create` AND `leaderElection.enabled` |
-| `templates/rbac/leader-election-role.yaml` | RoleBinding                  | Namespace | `rbac.create` AND `leaderElection.enabled` |
-| `templates/rbac/metrics-role.yaml`         | ClusterRole                  | Cluster   | `rbac.create`                              |
-| `templates/rbac/metrics-role.yaml`         | ClusterRoleBinding           | Cluster   | `rbac.create`                              |
-| `templates/rbac/metrics-role.yaml`         | ClusterRole (metrics-reader) | Cluster   | `rbac.create`                              |
+| Template File                              | Kind                              | Scope     | Gate                                       |
+|--------------------------------------------|-----------------------------------|-----------|--------------------------------------------|
+| `templates/serviceaccount.yaml`            | ServiceAccount                    | Namespace | `serviceAccount.create`                    |
+| `templates/deployment.yaml`                | Deployment                        | Namespace | Always rendered                            |
+| `templates/rbac/clusterrole.yaml`          | ClusterRole                       | Cluster   | `rbac.create`, `watchNamespaces` empty     |
+| `templates/rbac/clusterrole.yaml`          | ClusterRoleBinding                | Cluster   | `rbac.create`, `watchNamespaces` empty     |
+| `templates/rbac/clusterrole.yaml`          | Role per watched namespace        | Namespace | `rbac.create`, `watchNamespaces` set       |
+| `templates/rbac/clusterrole.yaml`          | RoleBinding per watched namespace | Namespace | `rbac.create`, `watchNamespaces` set       |
+| `templates/rbac/leader-election-role.yaml` | Role                              | Namespace | `rbac.create` AND `leaderElection.enabled` |
+| `templates/rbac/leader-election-role.yaml` | RoleBinding                       | Namespace | `rbac.create` AND `leaderElection.enabled` |
+| `templates/rbac/metrics-role.yaml`         | ClusterRole                       | Cluster   | `rbac.create`                              |
+| `templates/rbac/metrics-role.yaml`         | ClusterRoleBinding                | Cluster   | `rbac.create`                              |
+| `templates/rbac/metrics-role.yaml`         | ClusterRole (metrics-reader)      | Cluster   | `rbac.create`                              |
 
 All resources use the `memcached-operator.labels` helper for standard Helm
 labels and `memcached-operator.fullname` for consistent naming. See
@@ -78,7 +80,9 @@ The manager container runs `/manager` with the following arguments:
 | `--watch-namespaces=<ns1,ns2>`      | `watchNamespaces` is non-empty   | Absent  |
 | `--zap-log-level=<level>`           | `logLevel` is non-empty          | Present |
 
-When `watchNamespaces` contains entries, they are comma-joined:
+When `watchNamespaces` contains entries, they are trimmed, freed of duplicates, and
+comma-joined. An empty entry fails the render with
+`watchNamespaces must not contain an empty entry, use [] to watch all namespaces`.
 
 ```yaml
 # values.yaml
@@ -208,15 +212,17 @@ disabled.
 All RBAC resources use the `fullname-<suffix>` pattern to avoid name collisions
 across multiple releases:
 
-| Resource           | Name Pattern                                 |
-|--------------------|----------------------------------------------|
-| ClusterRole        | `{{ fullname }}-manager-role`                |
-| ClusterRoleBinding | `{{ fullname }}-manager-rolebinding`         |
-| Role               | `{{ fullname }}-leader-election-role`        |
-| RoleBinding        | `{{ fullname }}-leader-election-rolebinding` |
-| ClusterRole        | `{{ fullname }}-metrics-auth-role`           |
-| ClusterRoleBinding | `{{ fullname }}-metrics-auth-rolebinding`    |
-| ClusterRole        | `{{ fullname }}-metrics-reader`              |
+| Resource           | Name Pattern                                                   |
+|--------------------|----------------------------------------------------------------|
+| ClusterRole        | `{{ fullname }}-manager-role`                                  |
+| ClusterRoleBinding | `{{ fullname }}-manager-rolebinding`                           |
+| Role               | `{{ fullname }}-manager-role` in each watched namespace        |
+| RoleBinding        | `{{ fullname }}-manager-rolebinding` in each watched namespace |
+| Role               | `{{ fullname }}-leader-election-role`                          |
+| RoleBinding        | `{{ fullname }}-leader-election-rolebinding`                   |
+| ClusterRole        | `{{ fullname }}-metrics-auth-role`                             |
+| ClusterRoleBinding | `{{ fullname }}-metrics-auth-rolebinding`                      |
+| ClusterRole        | `{{ fullname }}-metrics-reader`                                |
 
 ### Manager ClusterRole
 
@@ -251,6 +257,12 @@ copies the CRD with `make helm-sync-crds`, but not the role.
 
 The ClusterRoleBinding binds this role to the operator's ServiceAccount in the
 release namespace.
+
+With `watchNamespaces` set, the template renders a Role with the same 13 rules and a
+RoleBinding in each listed namespace instead of the ClusterRole and its binding. The
+Role and the RoleBinding keep the names of the cluster-scoped objects, and every listed
+namespace must exist (see
+[Namespace-Scoped RBAC](namespace-scoped-mode.md#namespace-scoped-rbac)).
 
 ### Leader Election Role
 
@@ -333,9 +345,9 @@ All values controlling core templates, with types, defaults, and descriptions.
 
 ### Namespace Watching
 
-| Key               | Type   | Default | Description                                     |
-|-------------------|--------|---------|-------------------------------------------------|
-| `watchNamespaces` | `list` | `[]`    | Namespaces to watch; empty means all namespaces |
+| Key               | Type   | Default | Description                                                                               |
+|-------------------|--------|---------|-------------------------------------------------------------------------------------------|
+| `watchNamespaces` | `list` | `[]`    | Namespaces to watch, each with its own Role; empty means all namespaces and a ClusterRole |
 
 ### Logging
 
@@ -356,14 +368,14 @@ All values controlling core templates, with types, defaults, and descriptions.
 
 The core templates are tested with [helm-unittest](https://github.com/helm-unittest/helm-unittest):
 
-| Test File                              | Coverage                                                  |
-|----------------------------------------|-----------------------------------------------------------|
-| `tests/serviceaccount_test.yaml`       | Create toggle, custom name, custom annotations, labels    |
-| `tests/rbac_clusterrole_test.yaml`     | Permission rules, create toggle, binding subjects, labels |
-| `tests/rbac_leader_election_test.yaml` | Permission rules, create toggle, namespace scope, binding |
-| `tests/rbac_metrics_test.yaml`         | Permission rules, create toggle, binding subjects         |
-| `tests/deployment_test.yaml`           | Image, args, security contexts, scheduling, labels        |
-| `tests/integration_test.yaml`          | Cross-template: toggle combinations, name propagation     |
+| Test File                              | Coverage                                                                              |
+|----------------------------------------|---------------------------------------------------------------------------------------|
+| `tests/serviceaccount_test.yaml`       | Create toggle, custom name, custom annotations, labels                                |
+| `tests/rbac_clusterrole_test.yaml`     | Permission rules, create toggle, binding subjects, labels, Role per watched namespace |
+| `tests/rbac_leader_election_test.yaml` | Permission rules, create toggle, namespace scope, binding                             |
+| `tests/rbac_metrics_test.yaml`         | Permission rules, create toggle, binding subjects                                     |
+| `tests/deployment_test.yaml`           | Image, args, security contexts, scheduling, labels                                    |
+| `tests/integration_test.yaml`          | Cross-template: toggle combinations, name propagation                                 |
 
 Run all chart tests:
 

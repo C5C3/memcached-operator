@@ -202,6 +202,10 @@ prefix:
   ValidatingWebhookConfiguration)
 - cert-manager Certificate and Issuer for webhook TLS
 
+When the operator watches only listed namespaces, a Role and a RoleBinding in each of
+them replace the manager ClusterRole and its binding (see
+[Namespace-Scoped RBAC](../reference/backend/namespace-scoped-mode.md#namespace-scoped-rbac)).
+
 ## Verify the Installation
 
 After deploying, verify that all components are running correctly.

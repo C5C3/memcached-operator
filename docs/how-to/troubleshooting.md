@@ -480,11 +480,19 @@ The operator's ServiceAccount lacks the required ClusterRole/Role bindings to ma
 kubectl logs -n memcached-operator-system deployment/memcached-operator-controller-manager -c manager | grep -i forbidden
 ```
 
-Fix: Verify that the ClusterRole and ClusterRoleBinding for the operator are correctly applied. Re-apply the operator manifests if necessary.
+Fix: Verify that the ClusterRole and ClusterRoleBinding for the operator are correctly applied. Re-apply the operator manifests if necessary. Use this command only for an install that watches all namespaces, because it brings the ClusterRole back:
 
 ```bash
 kubectl apply -k config/default
 ```
+
+An operator that watches only listed namespaces needs the Role `<fullname>-manager-role` and the RoleBinding `<fullname>-manager-rolebinding` in each of them. With kustomize, `<fullname>` is `memcached-operator`. When a listed namespace is missing or has no Role, the operator logs `forbidden` after its next start, exits with `timed out waiting for cache to be synced`, and reconciles no namespace.
+
+```bash
+kubectl get role,rolebinding --all-namespaces | grep manager-role
+```
+
+Fix: Create the missing namespace or remove it from the list. Then run `helm upgrade`, or `kubectl apply -k` with your overlay (see [Missing and Deleted Namespaces](../reference/backend/namespace-scoped-mode.md#missing-and-deleted-namespaces)).
 
 **Operator pod OOMKilled**
 

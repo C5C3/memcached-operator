@@ -22,6 +22,10 @@ The Helm chart ships a hand-written ClusterRole
 (`charts/memcached-operator/templates/rbac/clusterrole.yaml`) with the same
 13 rules.
 
+In namespace-scoped mode, a Role in each watched namespace grants the same 13 rules in
+place of the ClusterRole, and a RoleBinding binds it to the ServiceAccount (see
+[Namespace-Scoped RBAC](namespace-scoped-mode.md#namespace-scoped-rbac)).
+
 ---
 
 ## ClusterRole Rules

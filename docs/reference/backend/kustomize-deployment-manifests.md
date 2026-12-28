@@ -41,9 +41,17 @@ config/
 ├── manager/              # Controller manager Deployment + Namespace
 │   ├── manager.yaml
 │   └── kustomization.yaml
-├── namespace-scoped/     # Overlay to convert ClusterRole/Binding to Role/Binding
-│   ├── kustomization.yaml
-│   └── role_patch.yaml
+├── namespace-scoped/     # Full deployment with a Role per watched namespace
+│   ├── scope/            # Component: removes the ClusterRole, adds the flag
+│   │   └── kustomization.yaml
+│   ├── team-a/           # Component: example namespace
+│   │   └── kustomization.yaml
+│   ├── team-b/           # Component: example namespace
+│   │   └── kustomization.yaml
+│   ├── watch/            # Component: Role and RoleBinding for one namespace
+│   │   ├── kustomization.yaml
+│   │   └── role.yaml
+│   └── kustomization.yaml
 ├── network-policy/       # NetworkPolicy for metrics ingress
 │   ├── allow-metrics-traffic.yaml
 │   └── kustomization.yaml
@@ -100,22 +108,25 @@ RBAC manifests generated from `+kubebuilder:rbac` markers on the reconciler.
 
 ### `config/namespace-scoped/`
 
-Overlay that converts the operator's cluster-scoped RBAC resources to
-namespace-scoped equivalents. Use this when deploying with `--watch-namespaces`
-to match RBAC scope to cache scope.
+Full deployment that watches the example namespaces `team-a` and `team-b`. The
+operator gets a Role and a RoleBinding in each of them in place of the manager
+ClusterRole. The subdirectories are kustomize components.
 
-| File                 | Kind      | Description                                                      |
-|----------------------|-----------|------------------------------------------------------------------|
-| `kustomization.yaml` | (overlay) | References `../rbac`, patches ClusterRole and ClusterRoleBinding |
-| `role_patch.yaml`    | (patch)   | JSON patch converting `ClusterRole` to `Role`                    |
+| File                                                     | Kind              | Description                                                                          |
+|----------------------------------------------------------|-------------------|--------------------------------------------------------------------------------------|
+| `kustomization.yaml`                                     | (overlay)         | `../default` with the components `scope`, `team-a`, and `team-b`                     |
+| `scope/kustomization.yaml`                               | (component)       | Removes the manager ClusterRole and its binding, adds an empty `--watch-namespaces=` |
+| `watch/kustomization.yaml`                               | (component)       | Fills the Role, the RoleBinding, and the flag from the ConfigMap `watched-namespace` |
+| `watch/role.yaml`                                        | Role, RoleBinding | Role and RoleBinding for one watched namespace, without rules                        |
+| `team-a/kustomization.yaml`, `team-b/kustomization.yaml` | (component)       | Names the namespace and includes `../watch`                                          |
 
-The overlay converts `ClusterRole/manager-role` to a `Role` and
-`ClusterRoleBinding/manager-rolebinding` to a `RoleBinding` (with
-`roleRef.kind: Role`). Leader-election and metrics RBAC resources are not
-modified.
+`watch` copies the rules from `config/rbac/role.yaml`. The ConfigMap and the ClusterRole
+are only inputs of the build and not part of its output. Leader-election and metrics
+RBAC resources are not modified. [Namespace-Scoped Mode](namespace-scoped-mode.md#kustomize)
+shows an overlay for namespaces of your own.
 
-**Build independently**: `kustomize build config/namespace-scoped` — produces
-namespace-scoped RBAC resources.
+**Build independently**: `kustomize build config/namespace-scoped` prints the full
+deployment, 19 objects.
 
 ### `config/manager/`
 
